@@ -256,7 +256,7 @@ APP_EYEBROW=Bay Area MeshCore Observer Coverage
 APP_HEADLINE=Check your mesh reach across the Bay.
 SITE_URL=
 EXTERNAL_LINK_URL=https://bayareameshcore.org/
-EXTERNAL_LINK_LABEL=Bay Area MeshCore
+EXTERNAL_LINK_LABEL=Bay Area Mesh
 CORESCOPE_URL=https://corescope.bayareameshcore.org
 DASH_BROKER_HOST=mqtt.gomesh.dev
 DISTANCE_UNIT=mi
@@ -301,7 +301,7 @@ One deliberate difference: the stock status ramp used blue / amber / magenta. Ma
 
 ### Icons
 
-Worth flagging: **bayareameshcore.org has no brand icon to copy.** Its `favicon.svg` is still Astro's default logo, and its `og:image` (`/baymc_avatar.png`) is an unrelated stock image of two robot faces. Rather than import either, I recoloured the health check's own radiating-signal mark to the site surface — background `#1f2937` → `#0b1220`, glyph white → `#d7e1ee` — and wrote it to `public/logo.png` (stock original preserved as `public/logo-stock.png`). That one file feeds the favicon, the apple-touch icon, both PWA manifest icon sizes, and the OG/Twitter card image.
+Worth flagging: **bayareameshcore.org has no brand icon to copy.** Its `favicon.svg` is still Astro's default logo, and its `og:image` (`/baymc_avatar.png`) is an unrelated stock image of two robot faces. Rather than import either, I recoloured the health check's own radiating-signal mark to the site surface — background `#1f2937` → `#0b1220`, glyph white → `#d7e1ee` — and wrote it to `public/logo.png` (stock original preserved as `public/logo-stock.png`). That one file feeds the favicon, the apple-touch icon, the PWA manifest icons (with a 192px copy, `public/logo-192.png`), and the OG/Twitter card image.
 
 If the group ever commissions a real mark, replacing `public/logo.png` is the only change needed. The three `image1-3.png` screenshots have been regenerated from this deployment; `regen-readme-shots.py` reshoots them from an archived session, so they can be refreshed after any layout change.
 
@@ -493,7 +493,7 @@ So the code is a good **group-level** hint and a bad county-level one. The imple
 - `codes` — in-area identifiers, each mapping to a region **group** that must exist in the boundary file (a code pointing at an unknown group is rejected at load with a warning, so it can never create a phantom chip). 36 entries: the 10 evidence-backed ones marked `"confidence": "observed"`, the rest `"anticipated"` — including `BFL`, which is only `anticipated` because no located observer publishing under it has been available to cross-check since it left the exclusion list.
 - `outOfArea` — the **authoritative exclusion list**: `MCO` (the Orlando cluster `REQUIRE_REGION_MATCH` was added for), `PHL` (a single Philadelphia repeater), `MCI` (Kansas City, a MoKanMesh node relayed onto the broker). `BFL` was on this list until 2026-09-10 and is now an in-area code — see §3.
 
-  A code in **neither** block is not excluded: its observers are listed with no region and the code is logged once. That is why `MCI` had to be added by hand after "MoKanMesh Eastwood Hill" appeared as an unheard, unlocated, region-less row that was still a scoring target. Inverting this default — absent means excluded — is an open design question, not current behaviour.
+  Until 2026-11-24 a code in **neither** block was not excluded: its observers were listed with no region and the code was logged once. That is why `MCI` had to be added by hand after "MoKanMesh Eastwood Hill" appeared as an unheard, unlocated, region-less row that was still a scoring target. The default is now inverted — absent means excluded — see "The code list is the boundary" below. `outOfArea` remains as an override for observers located inside.
 
 The two gates are deliberately separate:
 
@@ -504,7 +504,42 @@ The two gates are deliberately separate:
 
 Neither file nor variable set → nothing is classified and behaviour is byte-identical to upstream.
 
-A code in **neither** block stays unclassified: the observer remains listed with no region, and the code is logged once (`uplink code LAX is in neither codes nor outOfArea; region unresolved`). Silently dropping observers on an unrecognised code would lose data every time the network grows a metro; this way a new code surfaces in the log and gets classified deliberately.
+A code in **neither** block used to stay unclassified: the observer remained listed with no region, on the reasoning that dropping observers on an unrecognised code would lose data every time the network grows a metro. Since 2026-11-24 it is out of area instead (next section).
+
+### The code list is the boundary (unreleased, 2026-11-24)
+
+User: "Using their IATA code, they are outside our regional boundary. Isn't that enough to exclude? Having to track and then exclude IATA codes seems unnecessary". The test instance, seeded from the Sacramento feed, listed 40 Southern California observers (LAX 17, SAN 14, ONT, OXR, SBA 2 each, SNA, PSP, LGB 1 each) as unheard, region-less, unmapped rows; every one reporting a radio runs 927.875 MHz and can never hear a Bay Area test.
+
+`observerIsOutOfArea()` now reads, whenever a codes file is loaded:
+
+1. code in `outOfArea` → out (override, even if located inside);
+2. own coordinates inside the boundary (`regionSource === 'coordinates'`) → in;
+3. code in `codes` or `extraReach` → in (extra reach then keeps it out of the score);
+4. any other code → **out**: no directory entry, no map, no count, no receipt, no score;
+5. no code at all → not judged by code. Repeaters learned from adverts carry none, and excluding them hid them from scope evidence; every observer that uplinks gets its code from the topic before anything else runs.
+
+The cost the old rule guarded against is now small: a located observer is placed by coordinates whatever its code, so only an *unlocated* observer on a *new in-area* code is dropped until the code is listed. It is logged once (`uplink code QQQ is not listed in codes or extraReach; its observers are out of area unless located inside`) and counted in `observerStats.unknownUplinkCodes` (`{ CODE: count }`, retained observers with no position inside). A code in `codes` whose place does not resolve keeps its observers in area with no region hint, so a typo loses a chip, never a metro.
+
+Session serialization drops receipts from out-of-area observers (an explicit allowlist is kept verbatim), and `activeObserverKeys` snapshotted before a code changed class is filtered through `observerIsScoringEligible()` on read.
+
+Checked before the switch: on GoMesh, 180 s carried 15 codes, all listed or `MCI`; production's directory (50 observers) has one unknown-code observer, `FR45 Gotech OBS` on `ORE` (Orléans, France), inactive. On the test instance the directory lost exactly the 40 Southern California observers and `unknownUplinkCodes` is `{LAX:17, LGB:1, ONT:2, OXR:2, PSP:1, SAN:14, SBA:2, SNA:1}`.
+
+### Extra reach (unreleased, 2026-11-24)
+
+A third block, `extraReach`, lists metros a Bay Area test can reach by radio, but too rarely to expect: `LAS` and `VGT`, Las Vegas, and `RNO`, Reno. All seven Las Vegas observers run 910.525/62.5/SF7/CR5, the Bay Area's settings, and Las Vegas codes have been heard on the radio in Sonoma through Reno. None of six Bay Area tests on 2026-11-24 reached Las Vegas, so scoring those observers as expected would pull every score down by up to seven misses. Reno has six observers: four run 911.0 and cannot hear the Bay Area at all, and the two on 910.525 each heard 4 of the 6 tests. The user made Reno extra reach too (2026-11-24), so a Reno receipt is shown but a Reno miss never costs points.
+
+- Observers on an `extraReach` code stay in the directory (labelled `Las Vegas via LAS · extra reach`, `Reno via RNO · extra reach`), but are never scoring-eligible: not in the active or top-N target, not in the denominator, not in the heard count, not in any scope score.
+- Their receipts are reported with `extraReach: true` and listed after the scored ones under one explanation line; the session carries `extraReach: { count, observers }` and the score panel says so in a note beside the score. Repeaters and distance still count those receipts, because they are real radio hearings.
+- A quiet extra-reach observer gets no card. An observer whose own coordinates fall inside the covered area is in-area whatever its code. An explicit allowlist is scored verbatim.
+- Precedence: `outOfArea` over `extraReach` over `codes`. Classification is read live, so retained results drop extra-reach observers from their denominator on the next read.
+
+### Reno region and the frequency rule (unreleased, 2026-11-29)
+
+User, 2026-11-29: "Score Reno only observers on our frequency and make it an official region. Also add a frequency rule for Sacramento. Add CIC uplink code for Chico." Feed snapshot 2026-11-26: RNO observers Carson City Observer, SS-Observer (one key), Badger FC and Zoltar The White on 911.0; SS-Observer (second key) and Badger AD on 910.525. Reno and Sparks repeaters 28 of 34 on 910.525, Carson City and Minden 4 of 13, Fernley, Fallon and Silver Springs 9 of 20, Yerington 0 of 7. SMF observers are mostly on 909.875 SF9, reached through the BD6E radio bridge.
+
+- Region. `regions/us-nv-meshcore-scopes.json` is PR #1's Nevada (root `us` > `imw`, place `nv` > 17 counties), loaded as a second tree. Coverage adds Washoe, Carson City, Storey, Douglas and Lyon; Churchill (Fallon) is left out (9 of 20 shared-frequency repeaters across Fernley, Fallon and Silver Springs, mostly Fernley). `nv` reads "Reno area"; `RNO` maps to it. Las Vegas stays extra reach.
+- Frequency rule. One allowlist for the whole deployment, `radio.reachableMHz` (910.525, 909.875), not a rule per region: a 911.0 observer cannot hear a test wherever it is, and a Bay Area or Sacramento observer on another frequency cannot either. Off-frequency observers are excluded like out-of-area ones (`observerIsOutOfArea` covers both; `observerIsOutsideBoundary` is the boundary alone). Unknown radio (VLK-OMG3-HB, Carmel Valley Room, N6IJ report none) stays in.
+- Ingest. This reads one more field from status payloads in `handleObserverMetadata`; no subscription, topic or broker change (the user's request is the brief for that hook only).
 
 ### Inferred means read-only
 
@@ -2028,7 +2063,7 @@ One `[mqtt] subscribed` line, not nine — the single-topic grant replaced the p
 **Remaining**
 
 - [ ] Close the coordinate gap: 13 of 34 active observers still publish no position. They now land in a region *group* via their uplink code (§6c), but a group is not a county and never a map marker — the fix is to get those nodes advertising a position
-- [ ] Reclassify `regions/us-ca-uplink-codes.json` as codes are actually observed: 21 of the 31 in-area entries are still `"confidence": "anticipated"`, and any code in neither block is logged once rather than excluded
+- [ ] Reclassify `regions/us-ca-uplink-codes.json` as codes are actually observed: 21 of the 31 in-area entries are still `"confidence": "anticipated"`; since 2026-11-24 a code in neither block is excluded, so watch `observerStats.unknownUplinkCodes` for a new in-area code
 - [x] Rotate the shared credential — closed as won't-do: Tim confirmed the shared GoMesh MQTT credential is fine for this deployment, so no separate account is being requested. `MQTT_PASSWORD` still lives only in the uncommitted `.env` (the repo carries placeholders)
 - [ ] Confirm `#healthcheck` isn't already used locally for something else, then announce it
 - [x] Set the real `SITE_URL` origin — `SITE_URL=https://healthcheck.sonomamesh.com`, the pinned named-tunnel hostname

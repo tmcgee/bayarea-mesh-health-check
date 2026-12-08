@@ -1,0 +1,240 @@
+{
+  "notice": "Ours, not generated upstream. Nevada as proposed in bayareameshcore/MeshCore-Regions-North-America PR #1 (https://github.com/bayareameshcore/MeshCore-Regions-North-America/pull/1, open): imw > nv > 17 counties, codes and names unchanged. Loaded after us-ca-meshcore-scopes.json (MESHCORE_REGION_SCOPES_FILE is a list). Replace with the upstream file once PR #1 merges.",
+  "format": 2,
+  "name": "Nevada",
+  "description": "MeshCore repeater region scopes for Nevada, from the North America tree proposal.",
+  "updated": "2026-11-29",
+  "license": "MIT",
+  "source": "https://github.com/bayareameshcore/MeshCore-Regions-North-America/pull/1",
+  "limits": {
+    "maxLineLength": 160,
+    "maxRegionNames": 32,
+    "maxDepth": 8,
+    "maxCodeLength": 30
+  },
+  "root": [
+    {
+      "code": "us",
+      "name": "United States"
+    },
+    {
+      "code": "imw",
+      "name": "Intermountain West"
+    }
+  ],
+  "levels": [
+    {
+      "name": "state",
+      "plural": "states"
+    },
+    {
+      "name": "county",
+      "plural": "counties"
+    }
+  ],
+  "places": [
+    {
+      "code": "nv",
+      "name": "Nevada",
+      "kind": "state",
+      "short": "NV",
+      "aliases": [
+        "us-nv",
+        "nevada"
+      ],
+      "children": [
+        {
+          "code": "washoe",
+          "name": "Washoe County",
+          "kind": "county",
+          "aliases": [
+            "Reno",
+            "Sparks",
+            "Incline Village",
+            "Spanish Springs",
+            "Gerlach"
+          ],
+          "lat": 39.53,
+          "lon": -119.814
+        },
+        {
+          "code": "storey",
+          "name": "Storey County",
+          "kind": "county",
+          "aliases": [
+            "Virginia City",
+            "Gold Hill"
+          ],
+          "lat": 39.31,
+          "lon": -119.65
+        },
+        {
+          "code": "carsoncity",
+          "name": "Carson City",
+          "kind": "county",
+          "aliases": [
+            "Carson City"
+          ],
+          "lat": 39.164,
+          "lon": -119.767
+        },
+        {
+          "code": "douglas",
+          "name": "Douglas County",
+          "kind": "county",
+          "aliases": [
+            "Minden",
+            "Gardnerville",
+            "Stateline",
+            "Zephyr Cove",
+            "Glenbrook"
+          ],
+          "lat": 38.954,
+          "lon": -119.766
+        },
+        {
+          "code": "lyon",
+          "name": "Lyon County",
+          "kind": "county",
+          "aliases": [
+            "Fernley",
+            "Dayton",
+            "Yerington",
+            "Silver Springs"
+          ],
+          "lat": 39.608,
+          "lon": -119.252
+        },
+        {
+          "code": "churchill",
+          "name": "Churchill County",
+          "kind": "county",
+          "aliases": [
+            "Fallon"
+          ],
+          "lat": 39.474,
+          "lon": -118.777
+        },
+        {
+          "code": "pershing",
+          "name": "Pershing County",
+          "kind": "county",
+          "aliases": [
+            "Lovelock"
+          ],
+          "lat": 40.179,
+          "lon": -118.473
+        },
+        {
+          "code": "humboldtnv",
+          "name": "Humboldt County",
+          "kind": "county",
+          "aliases": [
+            "Winnemucca"
+          ],
+          "lat": 40.973,
+          "lon": -117.736
+        },
+        {
+          "code": "lander",
+          "name": "Lander County",
+          "kind": "county",
+          "aliases": [
+            "Battle Mountain",
+            "Austin"
+          ],
+          "lat": 40.642,
+          "lon": -116.934
+        },
+        {
+          "code": "eureka",
+          "name": "Eureka County",
+          "kind": "county",
+          "aliases": [
+            "Eureka"
+          ],
+          "lat": 39.513,
+          "lon": -115.961
+        },
+        {
+          "code": "elko",
+          "name": "Elko County",
+          "kind": "county",
+          "aliases": [
+            "Elko",
+            "West Wendover",
+            "Wells"
+          ],
+          "lat": 40.832,
+          "lon": -115.763
+        },
+        {
+          "code": "whitepine",
+          "name": "White Pine County",
+          "kind": "county",
+          "aliases": [
+            "Ely"
+          ],
+          "lat": 39.247,
+          "lon": -114.889
+        },
+        {
+          "code": "mineral",
+          "name": "Mineral County",
+          "kind": "county",
+          "aliases": [
+            "Hawthorne"
+          ],
+          "lat": 38.525,
+          "lon": -118.624
+        },
+        {
+          "code": "esmeralda",
+          "name": "Esmeralda County",
+          "kind": "county",
+          "aliases": [
+            "Goldfield"
+          ],
+          "lat": 37.709,
+          "lon": -117.235
+        },
+        {
+          "code": "nye",
+          "name": "Nye County",
+          "kind": "county",
+          "aliases": [
+            "Pahrump",
+            "Tonopah"
+          ],
+          "lat": 36.208,
+          "lon": -115.984
+        },
+        {
+          "code": "lincoln",
+          "name": "Lincoln County",
+          "kind": "county",
+          "aliases": [
+            "Pioche",
+            "Caliente"
+          ],
+          "lat": 37.93,
+          "lon": -114.452
+        },
+        {
+          "code": "clark",
+          "name": "Clark County",
+          "kind": "county",
+          "aliases": [
+            "Las Vegas",
+            "Henderson",
+            "Boulder City",
+            "Laughlin"
+          ],
+          "lat": 36.17,
+          "lon": -115.14
+        }
+      ]
+    }
+  ],
+  "tags": []
+}

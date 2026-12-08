@@ -31,6 +31,7 @@ const ui = {
   observedCount: document.querySelector('#observed-count'),
   regionCoverage: document.querySelector('#region-coverage'),
   healthNote: document.querySelector('#health-note'),
+  extraReachNote: document.querySelector('#extra-reach-note'),
   healthScope: document.querySelector('#health-scope'),
   regionCoverageCard: document.querySelector('#region-coverage-card'),
   repeaterCount: document.querySelector('#repeater-count'),
@@ -106,7 +107,10 @@ const state = {
   // Location opt-in (1.1.0): which button is waiting and the sentence
   // describing the last pick. The outlines are the map's own (1.2.0).
   // Never stored, so a reload opens on All again.
-  locate: { pending: '', status: null, row: null },
+  locate: { pending: '', status: null, row: null, control: null },
+  // Phone widths only (CSS, max-width 720px): the region chips fold into one
+  // summary chip until it is tapped. Desktop always shows the full tree.
+  regionFilterOpen: false,
   uiTheme: loadUiTheme(),
   // Difference between the server's clock and ours, refreshed from every
   // snapshot. The server decides when a code stops being accepted, so a
@@ -204,7 +208,12 @@ function applyUiTheme() {
   document.body.dataset.uiTheme = activeTheme;
   document.documentElement.style.colorScheme = activeTheme;
   if (ui.uiThemeToggle) {
-    ui.uiThemeToggle.textContent = activeTheme === 'dark' ? 'Light Mode' : 'Dark Mode';
+    // Short labels so the phone footer row fits; the accessible name and
+    // tooltip keep the full phrase.
+    const next = activeTheme === 'dark' ? 'light' : 'dark';
+    ui.uiThemeToggle.textContent = next === 'light' ? 'Light' : 'Dark';
+    ui.uiThemeToggle.setAttribute('aria-label', `Switch to ${next} mode`);
+    ui.uiThemeToggle.title = `Switch to ${next} mode`;
   }
   const metaThemeColor = document.querySelector('meta[name="theme-color"]');
   if (metaThemeColor) {
@@ -415,7 +424,11 @@ function renderHealthNote(score, healthMeasured, healthRated) {
   const target = Number(score?.expectedCount) || 0;
   const minimum = Number(score?.minScoringSet) || 3;
   const where = score?.scopeLabel ? ` in ${score.scopeLabel}` : '';
-  if (target === 0) {
+  if (score?.healthUnratedReason === 'live-list-loading') {
+    ui.healthNote.textContent = 'The app just reconnected and is still loading the list of live observers. The score appears within about 2 minutes; until then this is who heard it.';
+  } else if (score?.healthUnratedReason === 'live-list-empty') {
+    ui.healthNote.textContent = 'No observers were live when this code was made, and the list could not be loaded afterwards, so there is no percentage. This is who heard it.';
+  } else if (target === 0) {
     ui.healthNote.textContent = `No observers${where} were active when this code was created, so there is nothing to score here.`;
   } else if (score?.healthUnratedReason === 'target-too-small') {
     ui.healthNote.textContent = `${target} observer${target === 1 ? '' : 's'}${where} ${target === 1 ? 'was' : 'were'} active, fewer than the ${minimum} needed for a grade. The percentage is what was heard.`;
@@ -423,6 +436,24 @@ function renderHealthNote(score, healthMeasured, healthRated) {
     ui.healthNote.textContent = 'Not rated: this code cannot be scored.';
   }
   ui.healthNote.classList.remove('hidden');
+}
+
+// Heard beyond the scored area. Stated beside the score, not in it, and the same
+// under every region chip because it is a fact about the code, not the scope.
+function renderExtraReachNote(session) {
+  if (!ui.extraReachNote) {
+    return;
+  }
+  const observers = Array.isArray(session?.extraReach?.observers) ? session.extraReach.observers : [];
+  if (observers.length === 0) {
+    ui.extraReachNote.textContent = '';
+    ui.extraReachNote.classList.add('hidden');
+    return;
+  }
+  const areas = [...new Set(observers.map((observer) => observer.area).filter(Boolean))];
+  const where = areas.length > 0 ? ` in ${areas.join(' and ')}` : '';
+  ui.extraReachNote.textContent = `Also heard by ${observers.length} observer${observers.length === 1 ? '' : 's'}${where}, outside the scored area. Not counted in the score.`;
+  ui.extraReachNote.classList.remove('hidden');
 }
 
 // The score is a view over the receipts: All by default, or the place picked in
@@ -479,6 +510,9 @@ function headlineFor(score, healthMeasured, healthRated) {
   }
   if (healthRated) {
     return score.healthLabel;
+  }
+  if (liveListUnscored(score)) {
+    return heardByText(score.observedCount);
   }
   const target = Number(score?.expectedCount) || 0;
   if (target === 0) {
@@ -1005,6 +1039,23 @@ function historyHealthLabel(entry) {
   return measured ? 'Not rated' : 'Waiting';
 }
 
+// No live list to score against: the count is all there is, so it is not
+// written as a fraction of itself.
+function heardByText(count) {
+  const n = Number(count) || 0;
+  return `Heard by ${n} observer${n === 1 ? '' : 's'}`;
+}
+
+function liveListUnscored(entry) {
+  return entry?.healthUnratedReason === 'live-list-loading' || entry?.healthUnratedReason === 'live-list-empty';
+}
+
+function scoreCountText(entry) {
+  return liveListUnscored(entry)
+    ? heardByText(entry.observedCount)
+    : `${entry.observedCount}/${entry.expectedCount} observers`;
+}
+
 function historyHealthScore(entry) {
   return historyHealthPending(entry) ? '--' : `${entry.healthPercent}%`;
 }
@@ -1100,8 +1151,11 @@ async function copyText(value) {
 function flashButtonText(button, text) {
   const originalText = button.textContent;
   button.textContent = text;
+  // .is-flashed swaps the button's icon to a check mark for the same moment.
+  button.classList.add('is-flashed');
   window.setTimeout(() => {
     button.textContent = originalText;
+    button.classList.remove('is-flashed');
   }, 1200);
 }
 
@@ -1433,10 +1487,15 @@ function renderRegionFilter(session = currentSession()) {
 
   const { byPlace, allTally } = regionSeenTallies(session);
   const path = regionAncestry(state.selectedPlace);
-  const select = (code) => {
+  // On a phone the tree folds up again once the pick is final: All, an
+  // "All <place>" chip, or a place with nothing beneath it. A place with
+  // subregions keeps it open so its row can be chosen from.
+  const select = (code, keepOpen = false) => {
     state.selectedPlace = code;
+    if (!keepOpen) state.regionFilterOpen = false;
     applyRegionSelection();
   };
+  const hasChildren = (node) => (node?.children || []).some((child) => regionNode(child));
   const placeButton = (node, className) => createRegionButton({
     className: `${className}${path.includes(node.code) && node.code !== state.selectedPlace ? ' region-btn--within' : ''}`,
     active: state.selectedPlace === node.code,
@@ -1445,8 +1504,14 @@ function renderRegionFilter(session = currentSession()) {
     inferredCount: node.inferredCount || 0,
     status: regionStatusFromTally(byPlace.get(node.code)),
     code: node.code,
-    onClick: () => select(node.code),
+    onClick: () => select(node.code, hasChildren(node)),
   });
+
+  ui.regionFilter.classList.toggle('is-open', state.regionFilterOpen);
+  ui.regionFilter.appendChild(regionSummaryButton(byPlace, allTally, topLevel, nodes));
+  const tree = document.createElement('div');
+  tree.className = 'region-filter__tree';
+  tree.id = 'region-filter-tree';
 
   const topRow = document.createElement('div');
   topRow.className = 'region-filter__row';
@@ -1461,7 +1526,7 @@ function renderRegionFilter(session = currentSession()) {
     onClick: () => select(null),
   }));
   topLevel.forEach((node) => topRow.appendChild(placeButton(node, 'region-btn--group')));
-  ui.regionFilter.appendChild(topRow);
+  tree.appendChild(topRow);
 
   for (const code of path) {
     const node = regionNode(code);
@@ -1482,8 +1547,39 @@ function renderRegionFilter(session = currentSession()) {
       onClick: () => select(node.code),
     }));
     children.forEach((child) => row.appendChild(placeButton(child, 'region-btn--child')));
-    ui.regionFilter.appendChild(row);
+    tree.appendChild(row);
   }
+  ui.regionFilter.appendChild(tree);
+}
+
+// The phone-width stand-in for the whole tree: the current pick, its count and
+// status, and a caret. Hidden by CSS above 720px.
+function regionSummaryButton(byPlace, allTally, topLevel, nodes) {
+  const node = regionNode(state.selectedPlace);
+  const allLabel = nodes.some((entry) => entry.parent) || topLevel.length > 1 ? 'All regions' : 'All';
+  const btn = createRegionButton({
+    className: 'region-btn--summary',
+    active: false,
+    label: node ? node.name : allLabel,
+    count: node ? node.count : topLevel.reduce((sum, entry) => sum + (entry.count || 0), 0),
+    inferredCount: node ? (node.inferredCount || 0) : topLevel.reduce((sum, entry) => sum + (entry.inferredCount || 0), 0),
+    status: regionStatusFromTally(node ? byPlace.get(node.code) : allTally),
+    onClick: () => {
+      state.regionFilterOpen = !state.regionFilterOpen;
+      renderRegionFilter();
+      renderRegionLocate();
+    },
+  });
+  btn.removeAttribute('aria-pressed');
+  btn.setAttribute('aria-expanded', String(state.regionFilterOpen));
+  btn.setAttribute('aria-controls', 'region-filter-tree');
+  const path = regionAncestry(state.selectedPlace).map((code) => regionNode(code)?.name).filter(Boolean);
+  btn.title = `Region: ${path.length ? path.join(' › ') : allLabel}. Tap to ${state.regionFilterOpen ? 'close' : 'choose another'}.`;
+  const caret = document.createElement('span');
+  caret.className = 'region-btn__caret';
+  caret.setAttribute('aria-hidden', 'true');
+  btn.appendChild(caret);
+  return btn;
 }
 
 function createRegionButton({
@@ -1591,37 +1687,167 @@ function locateCapabilities() {
   };
 }
 
+// The two location actions are icon buttons on the map, under the zoom
+// buttons, so they take no row above it. Their names stay the full phrases.
+const LOCATE_ICONS = {
+  // Crosshair: the device's own position.
+  device: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/><path d="M12 1.5v4M12 18.5v4M1.5 12h4M18.5 12h4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  // Map pin: the place in the middle of the map. Not corner brackets, which
+  // read as full screen.
+  center: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path d="M12 21s-6.5-6.2-6.5-11a6.5 6.5 0 0 1 13 0c0 4.8-6.5 11-6.5 11z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="10" r="2.4" fill="currentColor"/></svg>',
+};
+
+function addLocateControl(map) {
+  if (state.locate.control || !window.L?.Control) return;
+  const Control = window.L.Control.extend({
+    options: { position: 'topleft' },
+    onAdd() {
+      const bar = window.L.DomUtil.create('div', 'leaflet-bar map-locate-control');
+      bar.id = 'map-locate-control';
+      [['device', 'Use my location'], ['center', 'Use map center']].forEach(([source, label]) => {
+        const btn = window.L.DomUtil.create('button', 'map-locate-control__btn', bar);
+        btn.type = 'button';
+        btn.dataset.locate = source;
+        btn.setAttribute('aria-label', label);
+        btn.title = label;
+        btn.innerHTML = LOCATE_ICONS[source];
+        btn.addEventListener('click', () => locateRegion(source));
+      });
+      window.L.DomEvent.disableClickPropagation(bar);
+      window.L.DomEvent.disableScrollPropagation(bar);
+      return bar;
+    },
+  });
+  state.locate.control = new Control();
+  state.locate.control.addTo(map);
+}
+
+// Full screen (1.4.0): top right, away from the zoom and location buttons.
+// Diagonal arrows out to enter, in to exit. Browsers with the Fullscreen API
+// use it on the map element; iPhone Safari has none, so there the map is
+// fixed over the whole browser window instead (the "expanded" fallback),
+// which Escape, the button or the back gesture closes.
+const FULLSCREEN_ICONS = {
+  enter: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path d="M14 3h7v7M21 3l-7 7M10 21H3v-7M3 21l7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  exit: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path d="M20 10h-6V4M14 10l7-7M4 14h6v6M10 14l-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+};
+
+function nativeFullscreenElement() {
+  return document.fullscreenElement || document.webkitFullscreenElement || null;
+}
+
+function mapIsFullscreen() {
+  const el = ui.observerMap;
+  if (!el) return false;
+  return nativeFullscreenElement() === el || el.classList.contains('observer-map--expanded');
+}
+
+function syncFullscreenButton() {
+  const btn = state.map.fullscreenBtn;
+  if (!btn) return;
+  const on = mapIsFullscreen();
+  const label = on ? 'Exit full screen' : 'Full screen map';
+  btn.setAttribute('aria-label', label);
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  btn.title = label;
+  btn.innerHTML = on ? FULLSCREEN_ICONS.exit : FULLSCREEN_ICONS.enter;
+  document.body.classList.toggle('map-expanded', Boolean(ui.observerMap?.classList.contains('observer-map--expanded')));
+  // The map's size changed; Leaflet has to measure it again.
+  window.requestAnimationFrame(() => state.map.instance?.invalidateSize());
+}
+
+function setMapExpanded(on, { fromHistory = false } = {}) {
+  const el = ui.observerMap;
+  if (!el) return;
+  const was = el.classList.contains('observer-map--expanded');
+  if (on === was) return;
+  el.classList.toggle('observer-map--expanded', on);
+  if (on) {
+    // Same URL, one history entry, so the back gesture closes the map.
+    window.history.pushState({ ...(window.history.state || {}), mapExpanded: true }, '');
+  } else if (!fromHistory && window.history.state?.mapExpanded) {
+    window.history.back();
+  }
+  syncFullscreenButton();
+}
+
+async function toggleMapFullscreen() {
+  const el = ui.observerMap;
+  if (!el) return;
+  if (nativeFullscreenElement() === el) {
+    (document.exitFullscreen || document.webkitExitFullscreen)?.call(document);
+    return;
+  }
+  if (el.classList.contains('observer-map--expanded')) {
+    setMapExpanded(false);
+    return;
+  }
+  const request = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (request && (document.fullscreenEnabled || document.webkitFullscreenEnabled)) {
+    try {
+      await request.call(el);
+      return;
+    } catch {
+      // Refused (iframe, policy): fall through to the expanded fallback.
+    }
+  }
+  setMapExpanded(true);
+}
+
+function addFullscreenControl(map) {
+  if (state.map.fullscreenBtn || !window.L?.Control) return;
+  const Control = window.L.Control.extend({
+    options: { position: 'topright' },
+    onAdd() {
+      const bar = window.L.DomUtil.create('div', 'leaflet-bar map-fullscreen-control');
+      bar.id = 'map-fullscreen-control';
+      const btn = window.L.DomUtil.create('button', 'map-locate-control__btn map-fullscreen-control__btn', bar);
+      btn.type = 'button';
+      btn.addEventListener('click', () => { toggleMapFullscreen(); });
+      state.map.fullscreenBtn = btn;
+      syncFullscreenButton();
+      window.L.DomEvent.disableClickPropagation(bar);
+      window.L.DomEvent.disableScrollPropagation(bar);
+      return bar;
+    },
+  });
+  new Control().addTo(map);
+}
+
+document.addEventListener('fullscreenchange', syncFullscreenButton);
+document.addEventListener('webkitfullscreenchange', syncFullscreenButton);
+window.addEventListener('popstate', () => {
+  if (ui.observerMap?.classList.contains('observer-map--expanded')) {
+    setMapExpanded(false, { fromHistory: true });
+  }
+});
+
 function renderRegionLocate() {
-  if (!ui.regionFilter || ui.regionFilter.classList.contains('hidden')) return;
+  if (!ui.regionFilter) return;
+  const can = locateCapabilities();
+  const regionsShown = !ui.regionFilter.classList.contains('hidden');
+  const bar = state.locate.control?.getContainer?.();
+  if (bar) {
+    bar.querySelectorAll('[data-locate]').forEach((btn) => {
+      btn.hidden = !can[btn.dataset.locate];
+      btn.disabled = Boolean(state.locate.pending);
+    });
+    bar.hidden = !regionsShown || (!can.device && !can.center);
+  }
+  if (!regionsShown) return;
   if (!state.locate.row) {
+    // What the last pick was, under the region chips. Empty hides it.
     const wrap = document.createElement('div');
     wrap.className = 'region-locate';
     wrap.id = 'region-locate';
-    const row = document.createElement('div');
-    row.className = 'region-filter__row region-locate__buttons';
-    [['device', 'Use my location'], ['center', 'Use map center']].forEach(([source, label]) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'region-btn region-btn--locate';
-      btn.dataset.locate = source;
-      btn.textContent = label;
-      btn.addEventListener('click', () => locateRegion(source));
-      row.appendChild(btn);
-    });
     const status = document.createElement('div');
     status.className = 'region-locate__status';
     status.setAttribute('role', 'status');
     status.setAttribute('aria-live', 'polite');
-    wrap.append(row, status);
+    wrap.append(status);
     state.locate.row = wrap;
   }
   const wrap = state.locate.row;
-  const can = locateCapabilities();
-  wrap.querySelectorAll('[data-locate]').forEach((btn) => {
-    btn.hidden = !can[btn.dataset.locate];
-    btn.disabled = Boolean(state.locate.pending);
-  });
-  wrap.hidden = !can.device && !can.center;
 
   const statusEl = wrap.querySelector('.region-locate__status');
   const status = state.locate.status;
@@ -1790,7 +2016,11 @@ function observerDetailLine(observer) {
   const parts = [];
   const path = observerPlacePath(observer);
   const name = (code) => regionNode(code)?.name || code;
-  if (path.length === 0) {
+  if (observer.extraReach) {
+    // Outside the scored area by its uplink code: name the metro and the code.
+    parts.push(`${observer.extraReachLabel || 'Outside area'} via ${observer.uplinkCode || 'uplink'}`);
+    parts.push('outside area');
+  } else if (path.length === 0) {
     parts.push('no region');
   } else if (observer.regionInferred) {
     // The place is the metro of the uplink gateway, so name the code that
@@ -1845,10 +2075,32 @@ function mergedObserverRoster(session) {
     expected.length > 0 ? expected.map((observer) => observer.key) : defaultObserverKeys(),
   );
 
-  const merged = new Map(selectableObservers().map((observer) => [observer.key, observer]));
+  // Extra-reach observers that heard this code. They are never targeted, so
+  // they would otherwise read as "not scored" for being inactive.
+  const extraHeard = new Map(
+    (Array.isArray(session?.extraReach?.observers) ? session.extraReach.observers : [])
+      .filter((observer) => observer?.key)
+      .map((observer) => [observer.key, observer]),
+  );
+
+  // A quiet extra-reach observer is left out: it was never expected to hear the
+  // code, so a card saying it did not is noise. One that heard is listed.
+  const merged = new Map(selectableObservers()
+    .filter((observer) => !observer.extraReach || targeted.has(observer.key) || extraHeard.has(observer.key))
+    .map((observer) => [observer.key, observer]));
   for (const observer of expected) {
     if (!merged.has(observer.key)) {
       merged.set(observer.key, { ...fallbackObserverRecord(observer.key), ...observer });
+    }
+  }
+  for (const [key, observer] of extraHeard) {
+    if (!merged.has(key)) {
+      merged.set(key, {
+        ...fallbackObserverRecord(key),
+        label: observer.label,
+        extraReach: true,
+        extraReachLabel: observer.area,
+      });
     }
   }
 
@@ -1861,16 +2113,17 @@ function mergedObserverRoster(session) {
     }
     return observerDisplayLabel(left).localeCompare(observerDisplayLabel(right));
   });
-  return { all, targeted, seenByKey };
+  return { all, targeted, seenByKey, extraHeard };
 }
 
 const UNSCORED_EXPLANATION = 'Not scored: these observers were not active when this test started, so they do not count toward its score.';
+const EXTRA_REACH_EXPLANATION = 'Heard outside area. These receipts do not count toward the score.';
 
-// Heard / not heard / not scored, decided from the roster alone so both lists
-// answer the question the same way.
-function observerHeardState(observer, targeted, seenByKey) {
+// Heard / extra reach / not heard / not scored, decided from the roster alone
+// so both lists answer the question the same way.
+function observerHeardState(observer, targeted, seenByKey, extraHeard = new Map()) {
   if (!targeted.has(observer.key)) {
-    return 'unscored';
+    return extraHeard.has(observer.key) ? 'extra' : 'unscored';
   }
   return seenByKey.get(observer.key) ? 'heard' : 'unheard';
 }
@@ -1978,6 +2231,18 @@ function mapKnownObservers(session) {
       });
     }
   }
+  // Once a code has a scoring target, the map shows only that target plus any
+  // extra-reach observer that heard it. Observers that are not scored (not
+  // active when the code was made, or a quiet extra-reach one) stay in the list
+  // but get no marker. With no session, or a live list still loading, there is
+  // no target yet, so every located observer is shown.
+  const expectedKeys = Array.isArray(session?.expectedObservers)
+    ? session.expectedObservers.filter((observer) => observer?.key).map((observer) => observer.key)
+    : [];
+  if (expectedKeys.length > 0) {
+    const { targeted, extraHeard } = mergedObserverRoster(session);
+    source = source.filter((observer) => targeted.has(observer.key) || extraHeard.has(observer.key));
+  }
   const seenKeys = new Set(
     Array.isArray(session?.receipts) ? session.receipts.map((receipt) => receipt.observerKey) : [],
   );
@@ -2016,6 +2281,8 @@ function ensureObserverMap() {
     attributionControl: true,
   });
   state.map.instance.setView([20, 0], 2);
+  addLocateControl(state.map.instance);
+  addFullscreenControl(state.map.instance);
   // moveend follows every zoom too.
   state.map.instance.on('moveend', () => { ensureRegionDetail(); });
   return state.map.instance;
@@ -2072,12 +2339,21 @@ function tileSubdomains(url) {
   return String(url).includes('cartocdn.com') ? 'abcd' : 'abc';
 }
 
-function markerIcon(observer) {
+// Heard markers always draw above not-heard ones. Leaflet stacks markers by
+// screen y, so the offset must exceed any map height in pixels.
+const HEARD_MARKER_Z_OFFSET = 100000;
+
+// The marker is drawn at 16px (15px when not heard) inside a 24px shell, so the tap target stays
+// usable on a phone while dense clusters overlap less. justHeard adds a single
+// flash and ring for the moment a marker turns from not heard to heard; it is
+// set only on that transition, never on first draw or on a refresh.
+function markerIcon(observer, { justHeard = false } = {}) {
+  const stateClass = observer.seen ? 'seen' : 'missed';
   return window.L.divIcon({
     className: 'observer-map-icon-shell',
-    html: `<span class="observer-map-icon ${observer.seen ? 'seen' : 'missed'}"></span>`,
-    iconSize: [18, 18],
-    iconAnchor: [9, 9],
+    html: `<span class="observer-map-icon ${stateClass}${justHeard && observer.seen ? ' just-heard' : ''}"></span>`,
+    iconSize: [24, 24],
+    iconAnchor: [12, 12],
   });
 }
 
@@ -2784,18 +3060,61 @@ function renderReceiptPathLayer(mapInstance, session) {
   return { ...data, signature };
 }
 
+// The Heard / Not heard control above the map applies to the markers exactly as
+// it does to the reports list: the same roster, the same heard test, so a
+// marker and a card never disagree. Null when there is no session (the control
+// is hidden then) or the control is on All.
+function mapHeardFilter(session) {
+  const mode = state.receiptHeardFilter;
+  if (!session || (mode !== 'heard' && mode !== 'unheard')) {
+    return null;
+  }
+  const { all, targeted, seenByKey, extraHeard } = mergedObserverRoster(session);
+  const heardKeys = new Set(all
+    .filter((observer) => ['heard', 'extra'].includes(observerHeardState(observer, targeted, seenByKey, extraHeard)))
+    .map((observer) => observer.key));
+  const heardInRegion = observersMatchingRegionFilter(all).filter((observer) => heardKeys.has(observer.key)).length;
+  return {
+    mode,
+    heardInRegion,
+    matches: (observer) => (mode === 'heard') === heardKeys.has(observer.key),
+  };
+}
+
+// The chip counts every listed observer and the map only located ones, so the
+// note says how many of the filtered set are not on the map and why.
+function mapHeardFilterNote(filter, shown, mapped, regionScope) {
+  const where = regionScope ? ` in ${regionScope}` : '';
+  if (filter.mode === 'heard') {
+    const unmapped = Math.max(0, filter.heardInRegion - shown);
+    return `Showing ${shown} heard of ${mapped} mapped observers${where}.`
+      + (unmapped > 0 ? ` ${unmapped} more heard ${unmapped === 1 ? 'has' : 'have'} no position, so ${unmapped === 1 ? 'it is' : 'they are'} not on the map.` : '');
+  }
+  return `Showing ${shown} not heard of ${mapped} mapped observers${where}.`;
+}
+
 function renderObserverMap(session) {
   // The region filter sits above this map and scopes the map, the observer list
   // and the reports list together, so it renders here rather than inside any one
   // of the panels it governs.
   renderRegionFilter(session);
-  renderRegionLocate();
 
-  const locatedObservers = mapKnownObservers(session);
+  // Every located observer in the region. The frame is fitted to these, never to
+  // the heard filter's subset, so toggling Heard / Not heard leaves the view
+  // where it is.
+  const framedObservers = mapKnownObservers(session);
+  const heardFilter = mapHeardFilter(session);
+  const locatedObservers = heardFilter
+    ? framedObservers.filter((observer) => heardFilter.matches(observer))
+    : framedObservers;
   const mapInstance = ensureObserverMap();
+  // After the map exists, so its location buttons can be updated too.
+  renderRegionLocate();
   const regionScope = activeRegionScopeLabel();
 
-  if (locatedObservers.length > 0) {
+  if (heardFilter && framedObservers.length > 0) {
+    ui.mapObserverNote.textContent = mapHeardFilterNote(heardFilter, locatedObservers.length, framedObservers.length, regionScope);
+  } else if (locatedObservers.length > 0) {
     const reached = locatedObservers.filter((observer) => observer.seen).length;
     ui.mapObserverNote.textContent = regionScope
       ? `${reached}/${locatedObservers.length} mapped observers reached in ${regionScope}.`
@@ -2808,7 +3127,7 @@ function renderObserverMap(session) {
   }
   // A region with no located observers is a filter result, not missing data, so
   // it must not show the "we have not learned coordinates yet" explainer.
-  ui.mapEmpty.classList.toggle('hidden', locatedObservers.length > 0 || Boolean(regionScope));
+  ui.mapEmpty.classList.toggle('hidden', framedObservers.length > 0 || Boolean(regionScope));
 
   if (!mapInstance || !window.L) {
     return;
@@ -2840,15 +3159,22 @@ function renderObserverMap(session) {
     }
   }
 
-  const bounds = [];
+  const bounds = framedObservers.map((observer) => [observer.lat, observer.lon]);
+  // The flash marks a receipt arriving while you watch, so it plays only when
+  // the marker was last drawn for this same session. Opening a page, restoring
+  // a session or switching codes redraws without it.
+  const sessionId = session?.id ?? null;
   for (const observer of locatedObservers) {
     const latLng = [observer.lat, observer.lon];
-    bounds.push(latLng);
     let marker = state.map.markers.get(observer.key);
     const seen = Boolean(observer.seen);
     if (!marker) {
-      marker = window.L.marker(latLng, { icon: markerIcon(observer) }).addTo(mapInstance);
+      marker = window.L.marker(latLng, {
+        icon: markerIcon(observer),
+        zIndexOffset: seen ? HEARD_MARKER_Z_OFFSET : 0,
+      }).addTo(mapInstance);
       marker.healthSeen = seen;
+      marker.healthSessionId = sessionId;
       state.map.markers.set(observer.key, marker);
     } else {
       // Every poll used to setLatLng + setIcon + bindPopup on every marker, which
@@ -2860,9 +3186,13 @@ function renderObserverMap(session) {
         marker.setLatLng(latLng);
       }
       if (marker.healthSeen !== seen) {
-        marker.setIcon(markerIcon(observer));
+        const justHeard = seen && marker.healthSeen === false
+          && sessionId != null && marker.healthSessionId === sessionId;
+        marker.setIcon(markerIcon(observer, { justHeard }));
+        marker.setZIndexOffset(seen ? HEARD_MARKER_Z_OFFSET : 0);
         marker.healthSeen = seen;
       }
+      marker.healthSessionId = sessionId;
     }
     const popupHtml = `
       <strong>${escapeHtml(observer.label)}</strong><br>
@@ -2889,7 +3219,7 @@ function renderObserverMap(session) {
     ? `path:${pathData.signature}`
     : regionFrame
       ? `region:${state.selectedPlace}`
-      : locatedObservers.map((observer) => observer.key).join('|');
+      : framedObservers.map((observer) => observer.key).join('|');
   if (frame && boundsKey !== state.map.boundsKey) {
     mapInstance.fitBounds(frame, { padding: [26, 26], maxZoom: 10 });
     state.map.boundsKey = boundsKey;
@@ -3200,6 +3530,7 @@ function renderReceiptHeardFilter(heardCount, unheardCount) {
     {
       key: 'unheard',
       label: 'Not heard',
+      short: 'Not',
       count: unheardCount,
       status: 'none',
       title: 'Only observers that did not report this message.',
@@ -3222,7 +3553,17 @@ function renderReceiptHeardFilter(heardCount, unheardCount) {
     btn.appendChild(dot);
 
     const label = document.createElement('span');
-    label.textContent = option.label;
+    if (option.short) {
+      // Phone widths show only the short word (CSS hides the rest), so the
+      // three buttons stay on one line; the name keeps the full label.
+      const rest = document.createElement('span');
+      rest.className = 'receipts-filter__long';
+      rest.textContent = option.label.slice(option.short.length);
+      label.append(option.short, rest);
+      btn.setAttribute('aria-label', `${option.label} ${option.count}`);
+    } else {
+      label.textContent = option.label;
+    }
     btn.appendChild(label);
 
     const count = document.createElement('span');
@@ -3386,8 +3727,9 @@ function renderReceipts(session) {
   // at all, and it means a row can no longer vanish because its observer fell
   // out of observerDirectory(): the roster row carries its own region.
   const receiptByKey = new Map(allReceipts.map((receipt) => [receipt.observerKey, receipt]));
-  const { all, targeted, seenByKey } = mergedObserverRoster(session);
-  const heardStateOf = (observer) => observerHeardState(observer, targeted, seenByKey);
+  const { all, targeted, seenByKey, extraHeard } = mergedObserverRoster(session);
+  const heardStateOf = (observer) => observerHeardState(observer, targeted, seenByKey, extraHeard);
+  const wasHeard = (observer) => ['heard', 'extra'].includes(heardStateOf(observer));
 
   // Arrival order is a fact about the session, so it stays computed over every
   // receipt - a filtered view still says "2nd of 26", not "1st of 4".
@@ -3396,17 +3738,18 @@ function renderReceipts(session) {
   // Visibility only, and now tested against the roster record itself rather than
   // a directory entry that may be missing.
   const inRegion = observersMatchingRegionFilter(all);
-  const heardCount = inRegion.filter((observer) => heardStateOf(observer) === 'heard').length;
+  // The filter counts are about what the list shows, so extra reach is heard.
+  const heardCount = inRegion.filter(wasHeard).length;
   renderReceiptHeardFilter(heardCount, inRegion.length - heardCount);
 
-  const groupRank = { heard: 0, unheard: 1, unscored: 2 };
+  const groupRank = { heard: 0, extra: 1, unheard: 2, unscored: 3 };
   const rows = inRegion
     .filter((observer) => {
       if (state.receiptHeardFilter === 'heard') {
-        return heardStateOf(observer) === 'heard';
+        return wasHeard(observer);
       }
       if (state.receiptHeardFilter === 'unheard') {
-        return heardStateOf(observer) !== 'heard';
+        return !wasHeard(observer);
       }
       return true;
     })
@@ -3419,7 +3762,7 @@ function renderReceipts(session) {
       if (byGroup !== 0) {
         return byGroup;
       }
-      if (leftState === 'heard') {
+      if (leftState === 'heard' || leftState === 'extra') {
         return (arrivals.byKey.get(left.key)?.order || 0) - (arrivals.byKey.get(right.key)?.order || 0);
       }
       return observerDisplayLabel(left).localeCompare(observerDisplayLabel(right));
@@ -3457,9 +3800,17 @@ function renderReceipts(session) {
   // One visible line ahead of the not-scored cards (1.1.0). The tooltip that
   // explained them is invisible on a phone, so the explanation lives in the list.
   let unscoredNoteShown = false;
+  let extraNoteShown = false;
   for (const observer of rows) {
     const receipt = receiptByKey.get(observer.key) || null;
     const heardState = heardStateOf(observer);
+    if (heardState === 'extra' && !extraNoteShown) {
+      const extraNote = document.createElement('p');
+      extraNote.className = 'small-note receipts-extra-note';
+      extraNote.textContent = EXTRA_REACH_EXPLANATION;
+      list.appendChild(extraNote);
+      extraNoteShown = true;
+    }
     if (heardState === 'unscored' && !unscoredNoteShown) {
       const unscoredNote = document.createElement('p');
       unscoredNote.className = 'small-note receipts-unscored-note';
@@ -3470,17 +3821,23 @@ function renderReceipts(session) {
     const card = document.createElement('article');
     card.className = `receipt-card${receipt ? '' : ' receipt-card--quiet'}`;
 
-    const statusTone = heardState === 'heard' ? 'all' : (heardState === 'unheard' ? 'none' : 'unknown');
+    const statusTone = heardState === 'heard' || heardState === 'extra'
+      ? 'all'
+      : (heardState === 'unheard' ? 'none' : 'unknown');
     const statusTitle = {
       heard: 'Heard by this check',
+      extra: EXTRA_REACH_EXPLANATION,
       unheard: 'Not heard by this check',
       unscored: UNSCORED_EXPLANATION,
     }[heardState];
     // Textual, not just a coloured dot, so the state is available to a screen
     // reader. The heard card keeps its arrival label in the same slot.
+    const orderLabel = arrivals.byKey.get(observer.key)?.orderLabel || '';
     const stateLabel = heardState === 'heard'
-      ? (arrivals.byKey.get(observer.key)?.orderLabel || '')
-      : (heardState === 'unheard' ? 'Not heard' : 'Not scored');
+      ? orderLabel
+      : heardState === 'extra'
+        ? [orderLabel, 'Heard outside area'].filter(Boolean).join(' \u00b7 ')
+        : (heardState === 'unheard' ? 'Not heard' : 'Not scored');
     // Prefer the receipt's own hash width where there is a receipt, so heard
     // cards render exactly as before; fall back to the roster otherwise.
     const labelText = receipt ? receipt.observerLabel : observerDisplayLabel(observer);
@@ -3649,7 +4006,7 @@ function renderHistory(sessions) {
       <article class="history-item" data-session-id="${escapeHtml(session.id)}">
         <div>
           <div class="history-code">${externalLinkMarkup(shareUrl, escapeHtml(session.code), 'hash-link', `Open the result for ${session.code} in a new tab`)}</div>
-          <p>${session.observedCount}/${session.expectedCount} observers · ${escapeHtml(historyHealthLabel(session))}</p>
+          <p>${escapeHtml(scoreCountText(session))} · ${escapeHtml(historyHealthLabel(session))}</p>
         </div>
         <div>
           <strong class="${healthClass(session.healthLabel)}">${historyHealthScore(session)}</strong>
@@ -3862,7 +4219,7 @@ function buildDrawerContent() {
               <div class="drawer-list">
                 ${historySessions.map((entry) => drawerListItem(
                   entry.code,
-                  `${entry.observedCount}/${entry.expectedCount} observers · ${historyHealthScore(entry)}`,
+                  `${scoreCountText(entry)} · ${historyHealthScore(entry)}`,
                   `${historyHealthLabel(entry)} · ${formatTime(entry.createdAt)}`,
                 )).join('')}
               </div>
@@ -3986,6 +4343,7 @@ function render() {
       ui.healthNote.textContent = '';
       ui.healthNote.classList.add('hidden');
     }
+    renderExtraReachNote(null);
     if (ui.regionCoverage) {
       ui.regionCoverage.textContent = '--';
       ui.regionCoverage.removeAttribute('title');
@@ -4041,17 +4399,21 @@ function render() {
   // instead of a grade word: a one-observer scope is heard or not heard, and
   // dressing that up as 100% VERY HEALTHY is what this prevents.
   const healthRated = healthMeasured && isHealthRated(score);
-  const hasTarget = Number(score.expectedCount) > 0;
+  // Nothing live to score against: show who heard it, with no percentage, ring
+  // fill or Regions Reached, since each would be a fraction of itself.
+  const noLiveList = liveListUnscored(score);
+  const hasTarget = !noLiveList && Number(score.expectedCount) > 0;
   ui.healthLabel.textContent = headlineFor(score, healthMeasured, healthRated);
   ui.healthLabel.className = healthRated ? healthClass(score.healthLabel) : '';
   ui.healthPercent.innerHTML = healthScoreMarkup(score.healthPercent, healthMeasured && hasTarget);
   renderHealthScope(score);
   renderHealthNote(score, healthMeasured, healthRated);
+  renderExtraReachNote(session);
   // Until the test message is heard, these counters have no result to report.
   // A measured 0 is meaningful; an unmeasured 0 just looks like a failure.
-  ui.observedCount.textContent = healthMeasured
-    ? `${score.observedCount} / ${score.expectedCount}`
-    : '--';
+  ui.observedCount.textContent = !healthMeasured
+    ? '--'
+    : (noLiveList ? String(score.observedCount) : `${score.observedCount} / ${score.expectedCount}`);
   renderRegionCoverage(score, healthMeasured && hasTarget);
   ui.repeaterCount.textContent = healthMeasured ? String(session.repeaterCount || 0) : '--';
   if (ui.longestPacketDistance) {
@@ -4194,6 +4556,9 @@ function connectSocket() {
         applySnapshot(message.data);
         refreshTrackedSessions().then(() => {
           render();
+        }).catch(() => {
+          // Same as the 5 s poll: keep what we have; the next snapshot or
+          // poll refreshes the tracked checks again.
         });
       }
     } catch {
@@ -4283,9 +4648,39 @@ function syncAdditionalInfo() {
   window.setTimeout(render, 0);
 }
 
+// Back to top: only while Show Additional Information is open (the long
+// observer list is what makes scrolling tedious) and only once the page is
+// scrolled a screen down, where going back is worth a button.
+const backToTop = document.querySelector('#back-to-top');
+
+function syncBackToTop() {
+  if (!backToTop) return;
+  const open = Boolean(ui.additionalInfo?.open);
+  backToTop.hidden = !(open && window.scrollY > window.innerHeight);
+}
+
+if (backToTop) {
+  backToTop.addEventListener('click', () => {
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
+    // Keyboard and screen-reader users land at the top too.
+    const title = document.querySelector('#hero-title');
+    if (title) {
+      if (!title.hasAttribute('tabindex')) title.setAttribute('tabindex', '-1');
+      title.focus({ preventScroll: true });
+    }
+  });
+  window.addEventListener('scroll', syncBackToTop, { passive: true });
+  window.addEventListener('resize', syncBackToTop);
+}
+
 if (ui.additionalInfo) {
-  ui.additionalInfo.addEventListener('toggle', syncAdditionalInfo);
+  ui.additionalInfo.addEventListener('toggle', () => {
+    syncAdditionalInfo();
+    syncBackToTop();
+  });
   syncAdditionalInfo();
+  syncBackToTop();
 }
 
 if (ui.uiThemeToggle) {
@@ -4326,14 +4721,77 @@ document.addEventListener('click', (event) => {
 });
 
 window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && ui.observerMap?.classList.contains('observer-map--expanded')) {
+    setMapExpanded(false);
+    return;
+  }
   if (event.key === 'Escape' && state.drawer.kind) {
     closeDrawer();
   }
 });
 
+// Phones (720px and below, the same width that folds the region chips): the
+// map starts higher. Nodes are moved, never copied, so every id, listener and
+// cached ui reference keeps working, and they go back in their original order
+// when the screen widens (rotation, desktop resize).
+//  - Repeaters Found, Longest Packet, Message Packet and Matched Message
+//    (data-phone-detail) move from Current Health into "Message Details" in
+//    Show Additional Information, just above Previous checks. Both pages.
+//  - The header buttons (Light, Install, Bay Area Mesh) move to
+//    the footer. App page only: the share page's header holds "Run Your Own
+//    Check", which has to stay at the top.
+const PHONE_LAYOUT_QUERY = '(max-width: 720px)';
+
+function setupPhoneLayout() {
+  const media = window.matchMedia?.(PHONE_LAYOUT_QUERY);
+  if (!media) return;
+  const stats = document.querySelector('.health-pocket__stats:not(.more-results__stats)');
+  const detailCards = stats ? [...stats.querySelectorAll(':scope > [data-phone-detail]')] : [];
+  const moreSection = document.querySelector('#more-results');
+  const moreStats = document.querySelector('#more-results-stats');
+  const cardHome = detailCards.map((card) => ({ card, next: card.nextElementSibling }));
+
+  const isApp = document.body.dataset.pageMode === 'app';
+  const actions = isApp ? document.querySelector('.dock-brand > .control-utility-actions') : null;
+  const actionsHome = actions ? { parent: actions.parentElement, next: actions.nextElementSibling } : null;
+  const footer = document.querySelector('.site-footer');
+
+  const apply = () => {
+    const phone = media.matches;
+    if (moreSection && moreStats && detailCards.length) {
+      if (phone) {
+        detailCards.forEach((card) => moreStats.append(card));
+      } else {
+        // Back in reverse so each card's recorded next sibling is home first.
+        [...cardHome].reverse().forEach(({ card, next }) => {
+          if (next && next.parentElement === stats) stats.insertBefore(card, next);
+          else stats.append(card);
+        });
+      }
+      moreSection.hidden = !phone;
+    }
+    if (actions && actionsHome && footer) {
+      if (phone) {
+        footer.prepend(actions);
+        actions.classList.add('control-utility-actions--footer');
+      } else {
+        actionsHome.parent.insertBefore(actions, actionsHome.next);
+        actions.classList.remove('control-utility-actions--footer');
+      }
+    }
+  };
+  apply();
+  media.addEventListener?.('change', apply);
+}
+
+setupPhoneLayout();
+
 bootstrap();
 window.setInterval(() => {
-  refreshFromServer();
+  refreshFromServer().catch(() => {
+    // A failed poll (server restarting, network gone) is not an error worth
+    // surfacing: the page keeps the last snapshot and the next tick retries.
+  });
 }, 5000);
 
 // A local clock, deliberately not the five-second network poll. A throttled,

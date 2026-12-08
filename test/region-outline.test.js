@@ -32,7 +32,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_DIR = path.resolve(TEST_DIR, '..');
-const SCOPES_PATH = path.join(REPO_DIR, 'regions/us-ca-meshcore-scopes.json');
+const SCOPES_PATH = ['regions/us-ca-meshcore-scopes.json', 'regions/us-nv-meshcore-scopes.json']
+  .map((file) => path.join(REPO_DIR, file)).join(',');
 const SHAPES_DIR = path.join(REPO_DIR, 'regions/shapes');
 const OVERRIDES_PATH = path.join(REPO_DIR, 'regions/region-overrides.json');
 
@@ -138,7 +139,7 @@ test('every covered place dissolves into a clean outline', async () => {
   const { loadMeshcoreScopes } = await import('../lib/meshcore-scopes.js');
   const { loadOverrides, loadShapeLibrary, placeOutlinePolygons, resolvePlaces } = await import('../lib/region-places.js');
   const library = loadShapeLibrary(SHAPES_DIR);
-  const resolved = resolvePlaces(loadMeshcoreScopes(SCOPES_PATH).tree, library, loadOverrides(OVERRIDES_PATH).overrides);
+  const resolved = resolvePlaces(loadMeshcoreScopes(SCOPES_PATH).trees, library, loadOverrides(OVERRIDES_PATH).overrides);
   const places = resolved.places.filter((entry) => entry.covered && entry.polygons.length);
   assert.ok(places.length >= 30, `only ${places.length} covered places with shapes`);
 

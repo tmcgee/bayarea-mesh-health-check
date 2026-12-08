@@ -104,7 +104,7 @@ function mapBootstrap(observerDirectory, cartoBasemapKey = 'test-carto-key', { e
       eyebrow: 'MeshCore Observer Coverage',
       headline: 'Check your mesh reach.',
       description: 'Generate a test code, send it to the configured channel, and watch observer coverage build in real time.',
-      version: '1.3.1+upstream.1.3.8',
+      version: '1.4.0+upstream.1.3.8',
       repoUrl: 'https://github.com/tmcgee/bayarea-mesh-health-check',
       changesUrl: 'https://github.com/tmcgee/bayarea-mesh-health-check/blob/main/CHANGES.md',
       map: mapTiles(cartoBasemapKey),
@@ -258,6 +258,15 @@ async function openMockMapSession(
   await page.goto(path);
 }
 
+// At phone widths the region chips fold into one summary chip (1.4.0 draft).
+// Opens it if it is showing and closed; does nothing on desktop.
+async function openRegions(page) {
+  const summary = page.locator('#region-filter .region-btn--summary');
+  if (await summary.isVisible() && (await summary.getAttribute('aria-expanded')) === 'false') {
+    await summary.click();
+  }
+}
+
 test('dashboard loads and creates a session code', async ({ page }) => {
   await page.goto('/app');
 
@@ -267,7 +276,8 @@ test('dashboard loads and creates a session code', async ({ page }) => {
   await expect(page.getByRole('link', { name: 'tmcgee/bayarea-mesh-health-check' })).toBeVisible();
   await expect(page.locator('#session-code')).toContainText('MHC-', { timeout: 10000 });
   await expect(page.getByRole('button', { name: 'Copy' })).toBeVisible();
-  await expect(page.getByText('Where the observers are')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Coverage Map' })).toBeVisible();
+  await expect(page.getByText('Where the observers are')).toHaveCount(0);
   await expect(page.locator('#map-observer-note')).toContainText('mapped observers reached.');
   await expect(page.locator('#observer-map')).toBeVisible();
 
@@ -481,6 +491,366 @@ test('not-scored observers carry one visible explanation line, not just a toolti
   expect(order.indexOf('note')).toBeGreaterThan(0);
   const box = await notes.boundingBox();
   expect(box.width).toBeLessThanOrEqual(390);
+});
+
+test('extra reach: a Las Vegas receipt is listed and explained, and quiet ones are left out', async ({ page }) => {
+  const target = mapObserver(MAP_TEST_KEYS.target, 'Target Observer', 42.3601, -71.0589, 'BOS');
+  const extra = (key, label) => ({
+    ...mapObserver(key, label, null, null, null),
+    hasLocation: false,
+    uplinkCode: 'LAS',
+    extraReach: true,
+    extraReachLabel: 'Las Vegas',
+  });
+  const vegas = extra('34945E9CDD2680CD8F2B760211271A9C2E99289A70872B5B224DC616BE357048', 'Pahrump obs');
+  const quiet = extra('B8AE4893BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB', 'Quiet Vegas');
+  const now = Date.now();
+  const receipts = [
+    pathReceipt(target, [{ hash: '1111', label: target.label, key: target.key, lat: 42.36, lon: -71.06 }], now - 5000),
+    {
+      ...pathReceipt(vegas, [{ hash: '3434', label: vegas.label, key: vegas.key }], now - 3000),
+      extraReach: true,
+      extraReachLabel: 'Las Vegas',
+    },
+  ];
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openMockMapSession(page, [target, vegas, quiet], [target], 'test-carto-key', {
+    seenKeys: [target.key],
+    receipts,
+    session: {
+      matchedAt: now - 5000,
+      useCount: 1,
+      observedCount: 1,
+      expectedCount: 1,
+      healthPercent: 100,
+      healthLabel: 'VERY HEALTHY',
+      extraReach: { count: 1, observers: [{ key: vegas.key, label: vegas.label, area: 'Las Vegas' }] },
+    },
+  });
+
+  const scoreNote = page.locator('#extra-reach-note');
+  await expect(scoreNote).toBeVisible();
+  await expect(scoreNote).toHaveText('Also heard by 1 observer in Las Vegas, outside the scored area. Not counted in the score.');
+  await expect(page.locator('#observed-count')).toHaveText('1 / 1');
+
+  await page.locator('#additional-info-toggle').click();
+  const card = (label) => page.locator('#receipts .receipt-card', { hasText: label });
+  await expect(card('Pahrump obs').locator('.receipt-state')).toHaveText(/Heard outside area$/);
+  await expect(card('Pahrump obs').locator('.observer-detail')).toContainText('Las Vegas via LAS');
+  await expect(card('Quiet Vegas')).toHaveCount(0);
+  const note = page.locator('#receipts .receipts-extra-note');
+  await expect(note).toHaveCount(1);
+  await expect(note).toHaveText('Heard outside area. These receipts do not count toward the score.');
+  // Scored cards first, then the note, then the extra-reach card.
+  const order = await page.evaluate(() => [...document.querySelectorAll('#receipts > *')]
+    .map((el) => (el.classList.contains('receipts-extra-note') ? 'note' : el.querySelector('.receipt-title')?.textContent.trim() || '')));
+  expect(order).toEqual(['Target Observer', 'note', 'Pahrump obs']);
+  for (const box of [await note.boundingBox(), await scoreNote.boundingBox()]) {
+    expect(box.width).toBeLessThanOrEqual(390);
+  }
+});
+
+test('extra reach: Las Vegas and Reno receipts are named together beside the score', async ({ page }) => {
+  const target = mapObserver(MAP_TEST_KEYS.target, 'Target Observer', 42.3601, -71.0589, 'BOS');
+  const extra = (key, label, code, area) => ({
+    ...mapObserver(key, label, null, null, null),
+    hasLocation: false,
+    uplinkCode: code,
+    extraReach: true,
+    extraReachLabel: area,
+  });
+  const vegas = extra('34945E9CDD2680CD8F2B760211271A9C2E99289A70872B5B224DC616BE357048', 'Pahrump obs', 'LAS', 'Las Vegas');
+  const reno = extra('3BA7DBF8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC', 'SS-Observer', 'RNO', 'Reno');
+  const now = Date.now();
+  const receipts = [
+    pathReceipt(target, [{ hash: '1111', label: target.label, key: target.key, lat: 42.36, lon: -71.06 }], now - 5000),
+    { ...pathReceipt(reno, [{ hash: '3b3b', label: reno.label, key: reno.key }], now - 4000), extraReach: true, extraReachLabel: 'Reno' },
+    { ...pathReceipt(vegas, [{ hash: '3434', label: vegas.label, key: vegas.key }], now - 3000), extraReach: true, extraReachLabel: 'Las Vegas' },
+  ];
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openMockMapSession(page, [target, vegas, reno], [target], 'test-carto-key', {
+    seenKeys: [target.key],
+    receipts,
+    session: {
+      matchedAt: now - 5000,
+      useCount: 1,
+      observedCount: 1,
+      expectedCount: 1,
+      healthPercent: 100,
+      healthLabel: 'VERY HEALTHY',
+      extraReach: {
+        count: 2,
+        observers: [
+          { key: reno.key, label: reno.label, area: 'Reno' },
+          { key: vegas.key, label: vegas.label, area: 'Las Vegas' },
+        ],
+      },
+    },
+  });
+
+  await expect(page.locator('#extra-reach-note')).toHaveText('Also heard by 2 observers in Reno and Las Vegas, outside the scored area. Not counted in the score.');
+  await expect(page.locator('#observed-count')).toHaveText('1 / 1');
+  await page.locator('#additional-info-toggle').click();
+  const card = (label) => page.locator('#receipts .receipt-card', { hasText: label });
+  await expect(card('SS-Observer').locator('.observer-detail')).toContainText('Reno via RNO');
+  await expect(card('SS-Observer').locator('.receipt-state')).toHaveText(/Heard outside area$/);
+  await expect(page.locator('#receipts .receipts-extra-note')).toHaveCount(1);
+});
+
+test('map markers are 16px heard, 15px not heard, in a 24px tap target; heard draw on top and flash once', async ({ page }) => {
+  const turning = mapObserver(MAP_TEST_KEYS.target, 'Turning Observer', 42.3601, -71.0589, 'BOS');
+  const already = mapObserver(MAP_TEST_KEYS.outside, 'Already Heard', 42.45, -71.2, 'BOS');
+  const now = Date.now();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const state = { seen: [already.key] };
+  await openMockMapSession(page, [turning, already], [turning, already], 'test-carto-key', {
+    seenKeys: [already.key],
+    receipts: [pathReceipt(already, [{ hash: '2222', label: already.label, key: already.key, lat: 42.45, lon: -71.2 }], now - 5000)],
+    session: { matchedAt: now - 5000, useCount: 1, observedCount: 1, expectedCount: 2, healthPercent: 50 },
+  });
+  // Later polls answer from state, so the test can turn one marker heard.
+  await page.route('**/api/sessions/map-session', (route) => route.fulfill({
+    contentType: 'application/json',
+    body: JSON.stringify({
+      ...mapSession([turning, already], state.seen, state.seen.map((key, i) => {
+        const o = key === turning.key ? turning : already;
+        return pathReceipt(o, [{ hash: i ? '1111' : '2222', label: o.label, key: o.key, lat: o.lat, lon: o.lon }], now - 5000 + i * 1000);
+      })),
+      matchedAt: now - 5000,
+      useCount: 1,
+      observedCount: state.seen.length,
+      expectedCount: 2,
+    }),
+  }));
+
+  await expect(page.locator('#observer-map .observer-map-icon')).toHaveCount(2);
+  const markerInfo = () => page.locator('#observer-map .observer-map-icon').evaluateAll((els) => els.map((el) => {
+    // Layout widths, so the heard flash (a transform) can't skew them.
+    return {
+      seen: el.classList.contains('seen'),
+      shell: el.parentElement.offsetWidth,
+      dot: el.offsetWidth,
+      z: Number(el.parentElement.style.zIndex),
+    };
+  }));
+  const first = await markerInfo();
+  const heard = first.find((m) => m.seen);
+  const missed = first.find((m) => !m.seen);
+  expect([heard.shell, heard.dot]).toEqual([24, 16]);
+  expect([missed.shell, missed.dot]).toEqual([24, 15]);
+  // Heard draws above not heard whatever the latitude (Leaflet stacks by y).
+  expect(heard.z).toBeGreaterThan(missed.z + 50000);
+  // First draw never flashes, heard or not.
+  await expect(page.locator('#observer-map .observer-map-icon.just-heard')).toHaveCount(0);
+  await expect(page.locator('#observer-map .observer-map-icon.seen')).toHaveCount(1);
+
+  state.seen = [already.key, turning.key];
+  await expect(page.locator('#observer-map .observer-map-icon.seen')).toHaveCount(2, { timeout: 12000 });
+  // Only the marker that changed carries the flash.
+  await expect(page.locator('#observer-map .observer-map-icon.just-heard')).toHaveCount(1);
+  // The marker that turned heard rose to the top layer with it.
+  await expect.poll(async () => (await markerInfo()).every((m) => m.seen && m.dot === 16 && m.z > 50000)).toBe(true);
+});
+
+// The 5 s poll must swallow a failed refresh: an outage or a bad response
+// used to surface as an unhandled rejection on every tick. The next tick
+// still runs, and the page picks up again once the server answers.
+test('a failed 5 s refresh is not an unhandled rejection, and the next poll recovers', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.addInitScript(() => {
+    window.WebSocket = class {
+      addEventListener() {}
+      close() {}
+    };
+  });
+  let failing = false;
+  let failed = 0;
+  let served = 0;
+  await page.route('**/api/bootstrap', (route) => {
+    if (failing) {
+      failed += 1;
+      return route.abort('connectionrefused');
+    }
+    served += 1;
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify(mapBootstrap([])) });
+  });
+  await page.goto('/app');
+  await expect.poll(() => served).toBeGreaterThan(0);
+  failing = true;
+  await expect.poll(() => failed, { timeout: 15000 }).toBeGreaterThanOrEqual(2);
+  failing = false;
+  const before = served;
+  await expect.poll(() => served, { timeout: 10000 }).toBeGreaterThan(before);
+  expect(errors).toEqual([]);
+});
+
+// Same rule for a snapshot pushed over the WebSocket: if refreshing the
+// tracked checks fails, that is not an unhandled rejection, and the next
+// snapshot refreshes them again.
+test('a failed check refresh after a WebSocket snapshot is not an unhandled rejection', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.addInitScript(() => {
+    window.__wsListeners = [];
+    window.WebSocket = class {
+      addEventListener(type, listener) {
+        if (type === 'message') window.__wsListeners.push(listener);
+      }
+      close() {}
+    };
+    sessionStorage.setItem('mesh-health-check-session-id', 'life-session');
+    sessionStorage.setItem('mesh-health-check-session-history', JSON.stringify(['life-session']));
+  });
+  let failing = false;
+  let failed = 0;
+  let served = 0;
+  await page.route('**/api/bootstrap', (route) => route.fulfill({
+    contentType: 'application/json',
+    body: JSON.stringify(mapBootstrap([])),
+  }));
+  await page.route('**/api/sessions/*', (route) => {
+    if (failing) {
+      failed += 1;
+      return route.abort('connectionrefused');
+    }
+    served += 1;
+    return route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify(lifeSession({ id: 'life-session', code: 'MHC-LIFE01' })),
+    });
+  });
+  await page.goto('/app');
+  await expect(page.locator('#session-code')).toHaveText('MHC-LIFE01');
+  await page.waitForFunction(() => window.__wsListeners.length > 0);
+  const pushSnapshot = (snapshot) => page.evaluate((data) => {
+    for (const listener of window.__wsListeners) {
+      listener({ data: JSON.stringify({ type: 'snapshot', data }) });
+    }
+  }, snapshot);
+  failing = true;
+  const failedBefore = failed;
+  await pushSnapshot(mapBootstrap([]));
+  await expect.poll(() => failed).toBeGreaterThan(failedBefore);
+  // Let the rejected promise settle, then make sure nothing escaped.
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 200)));
+  failing = false;
+  const servedBefore = served;
+  await pushSnapshot(mapBootstrap([]));
+  await expect.poll(() => served).toBeGreaterThan(servedBefore);
+  await expect(page.locator('#session-code')).toHaveText('MHC-LIFE01');
+  expect(errors).toEqual([]);
+});
+
+test('the map has a full screen button top right, and falls back to filling the window without the Fullscreen API', async ({ page }) => {
+  // iPhone Safari has no element Fullscreen API; remove it to test the fallback.
+  await page.addInitScript(() => {
+    Element.prototype.requestFullscreen = undefined;
+    Element.prototype.webkitRequestFullscreen = undefined;
+  });
+  const one = mapObserver(MAP_TEST_KEYS.target, 'One Observer', 42.3601, -71.0589, 'BOS');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openMockMapSession(page, [one], [one], 'test-carto-key', {
+    seenKeys: [one.key],
+    session: { matchedAt: Date.now() - 5000, useCount: 1, observedCount: 1, expectedCount: 1, healthPercent: 100 },
+  });
+
+  const map = page.locator('#observer-map');
+  const enter = page.getByRole('button', { name: 'Full screen map' });
+  await expect(page.locator('#observer-map .leaflet-top.leaflet-right #map-fullscreen-control')).toHaveCount(1);
+  await expect(enter).toBeVisible();
+  // Use map center is a pin now, not the corner brackets.
+  await expect(page.locator('[data-locate="center"] svg path')).toHaveAttribute('d', /^M12 21s/);
+
+  const urlBefore = page.url();
+  await enter.click();
+  const exit = page.getByRole('button', { name: 'Exit full screen' });
+  await expect(exit).toHaveAttribute('aria-pressed', 'true');
+  await expect(map).toHaveClass(/observer-map--expanded/);
+  const box = await map.boundingBox();
+  expect([Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)]).toEqual([0, 0, 390, 844]);
+  expect(page.url()).toBe(urlBefore);
+
+  // Escape closes it.
+  await page.keyboard.press('Escape');
+  await expect(map).not.toHaveClass(/observer-map--expanded/);
+  await expect(enter).toHaveAttribute('aria-pressed', 'false');
+
+  // So does the back gesture, without leaving the page.
+  await enter.click();
+  await expect(map).toHaveClass(/observer-map--expanded/);
+  await page.goBack();
+  await expect(map).not.toHaveClass(/observer-map--expanded/);
+  expect(page.url()).toBe(urlBefore);
+
+  // And the button.
+  await enter.click();
+  await exit.click();
+  await expect(map).not.toHaveClass(/observer-map--expanded/);
+  expect(page.url()).toBe(urlBefore);
+});
+
+test('the Heard / Not heard filter sits above the map and filters its markers without moving the frame', async ({ page }) => {
+  const heard = mapObserver(MAP_TEST_KEYS.target, 'Heard Observer', 42.3601, -71.0589, 'BOS');
+  const missed = mapObserver(MAP_TEST_KEYS.outside, 'Missed Observer', 42.45, -71.2, 'BOS');
+  const unlocated = { ...mapObserver(MAP_TEST_KEYS.neighbour, 'Unlocated Heard', null, null, 'BOS'), hasLocation: false };
+  const now = Date.now();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openMockMapSession(page, [heard, missed, unlocated], [heard, missed, unlocated], 'test-carto-key', {
+    seenKeys: [heard.key, unlocated.key],
+    receipts: [
+      pathReceipt(heard, [{ hash: '1111', label: heard.label, key: heard.key, lat: 42.36, lon: -71.06 }], now - 5000),
+      pathReceipt(unlocated, [{ hash: '4444', label: unlocated.label, key: unlocated.key }], now - 4000),
+    ],
+    session: { matchedAt: now - 5000, useCount: 1, observedCount: 2, expectedCount: 3, healthPercent: 67 },
+  });
+
+  const filter = page.locator('#receipts-filter');
+  await expect(filter).toBeVisible();
+  // Under the region chips, above the note and the map, in the map panel.
+  const order = await page.evaluate(() => [...document.querySelectorAll('#coverage-map > *')].map((el) => el.id).filter(Boolean));
+  expect(order.indexOf('receipts-filter')).toBe(order.indexOf('region-filter') + 1);
+  expect(order.indexOf('receipts-filter')).toBeLessThan(order.indexOf('observer-map'));
+  expect((await filter.boundingBox()).width).toBeLessThanOrEqual(390);
+  // At phone width "Not heard" reads "Not", keeps its full name, and the three
+  // buttons share one line.
+  const unheard = filter.getByRole('button', { name: /^Not heard \d+$/ });
+  await expect(unheard).toBeVisible();
+  expect((await unheard.innerText()).replace(/\s+/g, ' ').trim()).toMatch(/^Not \d+$/);
+  const tops = await filter.locator('.region-btn').evaluateAll((els) => els.map((el) => el.offsetTop));
+  expect(new Set(tops).size).toBe(1);
+
+  const markers = page.locator('#observer-map .observer-map-icon');
+  const note = page.locator('#map-observer-note');
+  await expect(markers).toHaveCount(2);
+  await expect(note).toHaveText('1/2 mapped observers reached.');
+  const frame = () => page.evaluate(() => document.querySelector('#observer-map .leaflet-map-pane')?.style.transform
+    + '|' + document.querySelector('#observer-map .leaflet-tile-container, #observer-map .leaflet-proxy')?.style.transform);
+  const before = await frame();
+  expect(before).toMatch(/translate/);
+
+  const button = (label) => filter.locator('.region-btn', { hasText: label });
+  await button(/^Heard/).click();
+  await expect(markers).toHaveCount(1);
+  await expect(page.locator('#observer-map .observer-map-icon.seen')).toHaveCount(1);
+  await expect(note).toHaveText('Showing 1 heard of 2 mapped observers. 1 more heard has no position, so it is not on the map.');
+  expect(await frame()).toBe(before);
+
+  await button(/^Not heard/).click();
+  await expect(markers).toHaveCount(1);
+  await expect(page.locator('#observer-map .observer-map-icon.missed')).toHaveCount(1);
+  await expect(note).toHaveText('Showing 1 not heard of 2 mapped observers.');
+  expect(await frame()).toBe(before);
+
+  // The same control still scopes the reports list.
+  await page.locator('#additional-info-toggle').click();
+  await expect(page.locator('#receipts .receipt-card')).toHaveCount(1);
+  await expect(page.locator('#receipts .receipt-card')).toContainText('Missed Observer');
+
+  await button(/^All/).click();
+  await expect(markers).toHaveCount(2);
+  await expect(note).toHaveText('1/2 mapped observers reached.');
+  expect(await frame()).toBe(before);
 });
 
 test('no explanation line when every listed observer is scored', async ({ page }) => {
@@ -698,8 +1068,22 @@ test('nested places open a row per level and select everything under them', asyn
   const filter = page.locator('.region-filter--map');
   const rows = filter.locator('.region-filter__row[data-depth]');
   const chip = (name) => filter.locator(`.region-btn[data-place="${placeCode(name)}"]`);
+  const summary = filter.locator('.region-btn--summary');
+  const tree = filter.locator('.region-filter__tree');
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
+    if (width <= 720) {
+      // A phone folds the tree into one summary chip until it is tapped.
+      await expect(summary).toBeVisible();
+      await expect(summary).toHaveAttribute('aria-expanded', 'false');
+      await expect(tree).toBeHidden();
+      await summary.click();
+      await expect(summary).toHaveAttribute('aria-expanded', 'true');
+      await expect(tree).toBeVisible();
+    } else {
+      await expect(summary).toBeHidden();
+      await expect(tree).toBeVisible();
+    }
     await expect(rows).toHaveCount(1);
     await expect(rows.first().locator('.region-btn')).toHaveText([/All regions/, /Americas/, /Europe/]);
     await expect(chip('Americas').locator('.region-btn__count')).toHaveText('2');
@@ -729,11 +1113,22 @@ test('nested places open a row per level and select everything under them', asyn
     // The deeper row is indented further than the one above it.
     const indent = async (index) => (await rows.nth(index).boundingBox()).x;
     expect(await indent(2)).toBeGreaterThan(await indent(1));
+    // A place with subregions keeps the phone tree open; the summary names it.
+    if (width <= 720) {
+      await expect(tree).toBeVisible();
+      await expect(summary).toContainText('New England');
+    }
 
     await filter.locator('.region-btn--all').click();
     await expect(page.locator('#observer-map .leaflet-marker-icon')).toHaveCount(3);
     await expect(rows).toHaveCount(1);
     await expect(filter.locator('.region-btn--within')).toHaveCount(0);
+    if (width <= 720) {
+      // A final pick folds it up again.
+      await expect(tree).toBeHidden();
+      await expect(summary).toContainText('All regions');
+      await expect(summary).toHaveAttribute('aria-expanded', 'false');
+    }
   }
 });
 
@@ -1003,6 +1398,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
 
     // Selected on its own, the red region shows one complete red 2px line and
     // no overlays: there is no neighbour to differ from.
+    await openRegions(page);
     await page.locator('.region-btn--group', { hasText: 'Middle' }).first().click();
     await expect(page.locator('#observer-map path.region-shape')).toHaveCount(1);
     await expect(page.locator('#observer-map path.region-split')).toHaveCount(0);
@@ -1048,7 +1444,9 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         triangle('SE', [[-2, -2], [2, -2], [2, 2], [-2, -2]]),
       ],
     });
-    await page.addStyleTag({ content: '.leaflet-tile-pane, .leaflet-marker-pane, .leaflet-shadow-pane { visibility: hidden !important; }' });
+    // The full screen button sits on the sampled diagonal at 390px (the map is
+    // 320px tall there); this test is about the outlines, so hide it too.
+    await page.addStyleTag({ content: '.leaflet-tile-pane, .leaflet-marker-pane, .leaflet-shadow-pane, .map-fullscreen-control { visibility: hidden !important; }' });
 
     const outlines = page.locator('#observer-map path.region-shape');
     await expect(outlines).toHaveCount(2);
@@ -1182,9 +1580,11 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     // the filter does not bring it back.
     await westButton.click();
     await expect(points).toHaveCount(3);
+    await openRegions(page);
     await page.locator('.region-btn--group', { hasText: 'East' }).first().click();
     await expect(card('West Observer')).toHaveCount(0);
     await expect(points).toHaveCount(0);
+    await openRegions(page);
     await page.locator('#region-filter .region-btn', { hasText: 'All' }).first().click();
     await expect(card('West Observer').locator('[data-receipt-path]')).toHaveText('Show path on map');
     await expect(points).toHaveCount(0);
@@ -1250,6 +1650,37 @@ function scopeFixture() {
   return { directory, expected, seenKeys, session };
 }
 
+test('a code made while nobody was live says who heard it, with no percentage', async ({ page }) => {
+  // MHC-A0EEDE: made before the broker reconnected, it read 58 of 58. Until
+  // the live list is taken the server marks it live-list-loading.
+  const { directory, expected, seenKeys } = scopeFixture();
+  const unscored = (observedCount, healthUnratedReason) => ({
+    observedCount,
+    expectedCount: observedCount,
+    healthPercent: 100,
+    healthMeasured: true,
+    healthRated: false,
+    healthUnratedReason,
+    healthLabel: 'NOT RATED',
+    regionCoverage: null,
+  });
+  const session = {
+    useCount: 1,
+    matchedAt: Date.now(),
+    minScoringSet: 3,
+    ...unscored(4, 'live-list-loading'),
+    scopeScores: { bayarea: unscored(4, 'live-list-loading') },
+    shareUrl: '/share/map-session',
+  };
+  await page.setViewportSize({ width: 390, height: 900 });
+  await openMockMapSession(page, directory, expected, 'test-carto-key', { seenKeys, session });
+  await expect(page.locator('#health-label')).toHaveText('Heard by 4 observers');
+  await expect(page.locator('#health-percent')).toHaveText('--');
+  await expect(page.locator('#observed-count')).toHaveText('4');
+  await expect(page.locator('#health-note')).toContainText('still loading the list of live observers');
+  await expect(page.locator('#health-note')).toBeVisible();
+});
+
 test('region chips switch the score between scopes and back to All', async ({ page }) => {
   // The chips pick which scope the score is read for. The code and the
   // receipts never change; scopeScores carries one score per place.
@@ -1276,12 +1707,14 @@ test('region chips switch the score between scopes and back to All', async ({ pa
   await expect(note).toBeHidden();
 
   // A top-level place: Regions Reached counts its children.
+  await openRegions(page);
   await chip('Bay Area').click();
   await expect(scope).toHaveText('Scored for Bay Area');
   await expect(reached).toHaveText('4 / 5');
   await expect(regions).toHaveText('2 / 2');
 
   // A level down: Regions Reached now counts its counties.
+  await openRegions(page);
   await chip('North Bay').click();
   await expect(headline).toHaveText('GOOD');
   await expect(percent).toHaveText('75%');
@@ -1291,6 +1724,7 @@ test('region chips switch the score between scopes and back to All', async ({ pa
   await expect(regions).toHaveAttribute('title', 'Reached: Napa (1/1), Sonoma (2/3)');
 
   // A county: no Regions Reached below it.
+  await openRegions(page);
   await chip('Sonoma').click();
   await expect(percent).toHaveText('67%');
   await expect(reached).toHaveText('2 / 3');
@@ -1298,6 +1732,7 @@ test('region chips switch the score between scopes and back to All', async ({ pa
   await expect(regionsCard).toBeHidden();
 
   // A one-observer county: count and percentage, no grade word.
+  await openRegions(page);
   await chip('Napa').click();
   await expect(headline).toHaveText('Small sample: 1 observer');
   await expect(headline).not.toHaveClass(/health-/);
@@ -1309,6 +1744,7 @@ test('region chips switch the score between scopes and back to All', async ({ pa
   expect(fits).toBe(true);
 
   // A place nobody in it was active for.
+  await openRegions(page);
   await chip('Valley').click();
   await expect(headline).toHaveText('No active observers');
   await expect(percent).toHaveText('--');
@@ -1318,6 +1754,7 @@ test('region chips switch the score between scopes and back to All', async ({ pa
   await expect(regions).toHaveText('--');
 
   // Back to All: the All score, whatever was picked before.
+  await openRegions(page);
   await page.locator('#region-filter .region-btn--all').click();
   await expect(headline).toHaveText('GOOD');
   await expect(percent).toHaveText('80%');
@@ -1382,6 +1819,9 @@ test('Use my location picks the subregion chip and offers to widen a small one',
   const status = page.locator('#region-locate .region-locate__status');
   await expect(page.getByRole('button', { name: 'Use my location' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Use map center' })).toBeVisible();
+  // On the map, under the zoom buttons, not in a row above it.
+  await expect(page.locator('#observer-map .leaflet-top.leaflet-left #map-locate-control [data-locate]')).toHaveCount(2);
+  await expect(page.locator('#region-filter [data-locate]')).toHaveCount(0);
   await expect(status).toBeEmpty();
 
   // Napa has one observer: below the minimum of 3, so the note offers North Bay.
@@ -1775,6 +2215,12 @@ test('hero lede stays one text flow with the channel chip inline', async ({ page
     await page.setViewportSize({ width, height: 900 });
     await page.goto('/app');
     const lede = page.locator('.dock-lede').first();
+    if (width <= 720) {
+      // 1.4.0: phones drop the app page's lede (it repeats the three steps)
+      // so the map starts higher.
+      await expect(lede).toBeHidden();
+      continue;
+    }
     await expect(lede).toBeVisible();
 
     const layout = await lede.evaluate((el) => ({
@@ -1794,6 +2240,144 @@ test('hero lede stays one text flow with the channel chip inline', async ({ page
   }
 });
 
+test('on a phone the map starts higher: paired cards, message details folded, header buttons in the footer', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/app');
+  const kept = page.locator('.health-pocket .health-pocket__stats > .metric-card .metric-label');
+  await expect(kept).toHaveText(['Status', 'Observers Reached', 'Regions Reached', 'Sender']);
+  // Two to a row.
+  const tops = await kept.evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
+  expect(tops[0]).toBe(tops[1]);
+  expect(tops[2]).toBe(tops[3]);
+  expect(tops[2]).toBeGreaterThan(tops[0]);
+
+  // The other four sit under Show Additional Information, ids intact.
+  await expect(page.locator('#more-results-stats .metric-label')).toHaveText(['Repeaters Found', 'Longest Packet', 'Message Packet', 'Matched Message']);
+  await expect(page.locator('#more-results')).toBeHidden(); // closed <details>
+  await page.locator('#additional-info-toggle').click();
+  await expect(page.locator('#more-results')).toBeVisible();
+  await expect(page.locator('#more-results #message-preview')).toBeVisible();
+  await expect(page.locator('#more-results #session-hash')).toHaveText('--');
+  // After the observer reports, just above Previous checks.
+  const order = await page.evaluate(() => {
+    const y = (sel) => document.querySelector(sel).getBoundingClientRect().top;
+    return [y('#receipts') < y('#more-results'), y('#more-results') < y('#session-history')];
+  });
+  expect(order).toEqual([true, true]);
+
+  // Header: no lede, buttons moved to the footer and still working.
+  await expect(page.locator('.dock-lede')).toBeHidden();
+  await expect(page.locator('.dock-brand .control-utility-actions')).toHaveCount(0);
+  await expect(page.locator('.site-footer #ui-theme-toggle')).toBeVisible();
+  await page.locator('.site-footer #ui-theme-toggle').click();
+  await expect(page.locator('body')).toHaveAttribute('data-ui-theme', 'light');
+
+  // Widening puts everything back where it was.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.locator('.health-pocket .health-pocket__stats > .metric-card .metric-label')).toHaveText([
+    'Status', 'Observers Reached', 'Regions Reached', 'Sender',
+    'Repeaters Found', 'Longest Packet', 'Message Packet', 'Matched Message',
+  ]);
+  await expect(page.locator('#more-results')).toBeHidden();
+  await expect(page.locator('.dock-brand > .control-utility-actions #ui-theme-toggle')).toHaveCount(1);
+  await expect(page.locator('.dock-lede')).toBeVisible();
+});
+
+test('one heading per section, and a back to top button while Additional Information is open', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/app');
+  // The small labels that repeated the headings are gone.
+  await expect(page.locator('.panel-label', { hasText: /^(Recent Sessions|Control Center)$/ })).toHaveCount(0);
+  await expect(page.locator('h2', { hasText: /^Previous checks$/ })).toHaveCount(1);
+  await expect(page.locator('h2', { hasText: /^System Telemetry$/ })).toHaveCount(1);
+  // Message Details is a heading the same size as Previous checks.
+  const sizes = await page.evaluate(() => ['Message Details', 'Previous checks'].map((name) =>
+    getComputedStyle([...document.querySelectorAll('h2')].find((h) => h.textContent.trim() === name)).fontSize));
+  expect(sizes[0]).toBe(sizes[1]);
+
+  const back = page.getByRole('button', { name: 'Back to top' });
+  // Closed: never shown, however far down.
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await expect(back).toBeHidden();
+  await page.locator('#additional-info-toggle').click();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  // Open but at the top: nothing to go back to.
+  await expect(back).toBeHidden();
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await expect(back).toBeVisible();
+  const box = await back.boundingBox();
+  expect(Math.round(390 - (box.x + box.width))).toBe(16);
+  expect(Math.round(844 - (box.y + box.height))).toBe(16);
+  await back.click();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+  await expect(back).toBeHidden();
+  await expect(page.locator('#hero-title')).toBeFocused();
+
+  // Closing the section hides it again.
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await expect(back).toBeVisible();
+  await page.locator('#additional-info-toggle').evaluate((el) => el.scrollIntoView());
+  await page.locator('#additional-info-toggle').click();
+  await expect(back).toBeHidden();
+});
+
+test('buttons are 38px (main) and 34px (utility) with icons, and keep a 44px tap target', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/app');
+  await expect(page.locator('#session-code')).not.toHaveText('...');
+  const info = await page.evaluate(() => ['#new-session-button', '#copy-session-code', '#share-session', '#ui-theme-toggle'].map((sel) => {
+    const el = document.querySelector(sel);
+    const icon = getComputedStyle(el, '::before');
+    const hit = getComputedStyle(el, '::after');
+    const h = el.getBoundingClientRect().height;
+    const extra = -2 * parseFloat(hit.top || '0');
+    return [sel, Math.round(h), icon.width, /url\(/.test(icon.maskImage || icon.webkitMaskImage), Math.round(h + extra)];
+  }));
+  expect(info).toEqual([
+    ['#new-session-button', 38, '16px', true, 44],
+    ['#copy-session-code', 38, '16px', true, 44],
+    ['#share-session', 38, '16px', true, 44],
+    ['#ui-theme-toggle', 34, '15px', true, 44],
+  ]);
+  // Copy swaps its icon to a check while it says "Copied".
+  const mask = () => page.locator('#copy-session-code').evaluate((el) => getComputedStyle(el, '::before').maskImage || getComputedStyle(el, '::before').webkitMaskImage);
+  const before = await mask();
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.locator('#copy-session-code').click();
+  await expect(page.locator('#copy-session-code')).toHaveText('Copied');
+  await expect(page.locator('#copy-session-code')).toHaveClass(/is-flashed/);
+  expect(await mask()).not.toBe(before);
+  await expect(page.locator('#copy-session-code')).toHaveText('Copy', { timeout: 3000 });
+  await expect(page.locator('#copy-session-code')).not.toHaveClass(/is-flashed/);
+});
+
+test('Install shows in the phone footer when offered, and gives way below 360px', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/app');
+  await expect(page.locator('#session-code')).not.toHaveText('...');
+  const install = page.locator('.site-footer #install-app-button');
+  await expect(install).toBeHidden();
+  await page.evaluate(() => {
+    const event = new Event('beforeinstallprompt');
+    event.prompt = () => {};
+    event.userChoice = Promise.resolve({ outcome: 'dismissed' });
+    window.dispatchEvent(event);
+  });
+  await expect(install).toBeVisible();
+  await expect(install).toHaveText('Install');
+  const rows = () => page.locator('.site-footer .control-utility-actions--footer > :visible')
+    .evaluateAll((els) => new Set(els.map((el) => Math.round(el.getBoundingClientRect().top))).size);
+  expect(await rows()).toBe(1);
+  for (const width of [375, 360]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(install).toBeVisible();
+    expect(await rows()).toBe(1);
+  }
+  await page.setViewportSize({ width: 320, height: 844 });
+  await expect(install).toBeHidden();
+  expect(await rows()).toBe(1);
+});
+
 test('footer entries break between items, never inside one', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 900 });
   await page.goto('/app');
@@ -1802,7 +2386,7 @@ test('footer entries break between items, never inside one', async ({ page }) =>
   await expect(page.locator('#site-version-note')).toHaveAttribute('href', 'https://github.com/tmcgee/bayarea-mesh-health-check/blob/main/CHANGES.md');
   await expect(page.locator('#repo-note-link')).toHaveAttribute('href', 'https://github.com/tmcgee/bayarea-mesh-health-check');
   await expect(page.locator('#upstream-note-link')).toHaveCount(0);
-  await expect(page.locator('#site-version-note')).toHaveText('Version: v1.3.1+upstream.1.3.8');
+  await expect(page.locator('#site-version-note')).toHaveText('Version: v1.4.0+upstream.1.3.8');
   await expect(page.locator('#site-version-note')).toHaveAttribute('title', 'Based on yellowcooln/meshcore-health-check v1.3.8 (MIT)');
 
   const tops = [];

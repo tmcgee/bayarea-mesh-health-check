@@ -119,7 +119,7 @@ test('GET /api/bootstrap returns site and channel configuration', async () => {
 
   const payload = await response.json();
   assert.equal(payload.site.title, 'MeshCore Observer Coverage');
-  assert.equal(payload.site.version, '1.3.1+upstream.1.3.8');
+  assert.equal(payload.site.version, '1.4.0+upstream.1.3.8');
   assert.equal(payload.site.repoUrl, 'https://github.com/tmcgee/bayarea-mesh-health-check');
   assert.equal(payload.site.changesUrl, 'https://github.com/tmcgee/bayarea-mesh-health-check/blob/main/CHANGES.md');
   assert.equal(payload.site.upstreamUrl, undefined);
@@ -157,11 +157,19 @@ test('GET /manifest.webmanifest returns installable app metadata', async () => {
   assert.equal(response.status, 200);
 
   const payload = await response.json();
-  assert.equal(payload.name, 'Mesh Reach');
-  assert.equal(payload.short_name, 'Mesh Reach');
+  assert.equal(payload.name, 'Bay Area Mesh Health Check');
+  assert.equal(payload.short_name, 'Bay Area Mesh Health Check');
   assert.equal(payload.display, 'standalone');
   assert.equal(payload.start_url, '/');
-  assert.equal(payload.icons[0].src, '/logo.png');
+  assert.deepEqual(payload.icons.map((icon) => [icon.src, icon.sizes, icon.purpose]), [
+    ['/logo-192.png', '192x192', 'any'],
+    ['/logo.png', '512x512', 'any'],
+    ['/logo.png', '512x512', 'maskable'],
+  ]);
+  assert.equal(payload.theme_color, '#07111d');
+  for (const icon of payload.icons) {
+    assert.equal((await fetch(`${baseUrl}${icon.src}`)).status, 200);
+  }
 });
 
 test('GET /share/:sessionId returns the dashboard shell', async () => {

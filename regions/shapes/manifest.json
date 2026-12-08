@@ -17,6 +17,14 @@
       "features": 58,
       "bytes": 952863,
       "sha256": "66972148a0113201222fadbec4d2859c7adfdf45c6471f9fad6f26164dd6952a"
+    },
+    "us-32.geojson": {
+      "state": "us-nv",
+      "stateName": "Nevada",
+      "stateFips": "32",
+      "features": 17,
+      "bytes": 94481,
+      "sha256": "a65699c2a1d9cfc1ff7eac70208ccd486336c5dde8d1f608cce2daa042489d22"
     }
   }
 }

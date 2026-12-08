@@ -1,13 +1,13 @@
-const CACHE_NAME = 'mesh-health-check-pwa-v14-bayarea';
+const CACHE_NAME = 'mesh-health-check-pwa-v15-bayarea';
+// '/' only redirects to /app, and the Turnstile landing files are unused, so
+// none of them are kept for offline use. An offline visit to '/' still gets
+// the /app shell through the navigation fallback below.
 const CORE_ASSETS = [
-  '/',
   '/app',
   '/manifest.webmanifest',
   '/styles.css',
   '/theme-bayarea.css',
   '/app.js',
-  '/landing.css',
-  '/turnstile-landing.js',
   '/logo.png',
   '/vendor/leaflet/leaflet.css',
   '/vendor/leaflet/leaflet.js',

@@ -24,8 +24,8 @@ Released under the MIT License; see [LICENSE](LICENSE).
   [CHANGES.md](CHANGES.md) (`1.3.8+bayarea.N` before 1.0.0, then
   `X.Y.Z+upstream.A.B.C`) and explained in
   [docs/bay-area-adaptation.md](docs/bay-area-adaptation.md).
-- `public/logo.png` is upstream's mark recoloured; `public/logo-stock.png` is the
-  original.
+- `public/logo.png` is upstream's mark recoloured (`public/logo-192.png` is the
+  same image at 192px); `public/logo-stock.png` is the original.
 
 ## Bundled data
 

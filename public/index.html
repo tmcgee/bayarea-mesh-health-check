@@ -19,8 +19,9 @@
     <link rel="icon" type="image/png" href="/logo.png">
     <link rel="apple-touch-icon" href="/logo.png">
     <link rel="manifest" href="/manifest.webmanifest">
-    <meta name="theme-color" content="#0b1220">
+    <meta name="theme-color" content="#07111d">
     <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="__APP_PWA_NAME__">
     <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
     <link rel="stylesheet" href="/styles.css">
     <link rel="stylesheet" href="/theme-bayarea.css">
@@ -55,11 +56,11 @@
                    spacing into the span text instead. -->
               <p class="dock-lede lede"><span id="hero-description-prefix">Generate a test code, send it to </span><strong id="hero-channel">#health-check</strong><span id="hero-description-suffix"> and watch the observers that receive the message report back in real time.</span></p>
               <div class="control-utility-actions">
-                <button class="control-button ghost-button" id="ui-theme-toggle" type="button">
-                  Light Mode
+                <button class="control-button ghost-button" id="ui-theme-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode">
+                  Light
                 </button>
-                <button class="control-button ghost-button hidden" id="install-app-button" type="button">
-                  Install App
+                <button class="control-button ghost-button hidden" id="install-app-button" type="button" aria-label="Install app" title="Install app">
+                  Install
                 </button>
                 <a class="control-button ghost-button hidden" href="#" id="external-link" rel="noopener noreferrer" target="_blank">External Link</a>
               </div>
@@ -135,6 +136,7 @@
                   </div>
 
                   <p class="health-note hidden" id="health-note"></p>
+                  <p class="health-note extra-reach-note hidden" id="extra-reach-note"></p>
 
                   <div class="score-grid health-pocket__stats">
                     <div class="metric-card">
@@ -153,19 +155,19 @@
                       <span class="metric-label">Sender</span>
                       <strong id="sender-name">--</strong>
                     </div>
-                    <div class="metric-card">
+                    <div class="metric-card" data-phone-detail>
                       <span class="metric-label">Repeaters Found</span>
                       <strong id="repeater-count">--</strong>
                     </div>
-                    <div class="metric-card">
+                    <div class="metric-card" data-phone-detail>
                       <span class="metric-label">Longest Packet</span>
                       <strong id="longest-packet-distance">--</strong>
                     </div>
-                    <div class="metric-card">
+                    <div class="metric-card" data-phone-detail>
                       <span class="metric-label">Message Packet</span>
                       <strong><a class="hash-link pending" id="session-hash" href="#" rel="noopener noreferrer" target="_blank">--</a></strong>
                     </div>
-                    <div class="metric-card">
+                    <div class="metric-card" data-phone-detail>
                       <span class="metric-label">Matched Message</span>
                       <strong id="message-preview">Waiting for your #health-check message.</strong>
                     </div>
@@ -180,13 +182,15 @@
         <!-- The coverage map stays outside the collapsed block so it is always visible. -->
         <section class="dashboard-grid map-section">
           <article class="panel map-panel spotlight-panel" id="coverage-map">
+            <!-- One small heading rather than label plus title, so the map sits
+                 higher on a phone. -->
             <div class="panel-header slim">
-              <div>
-                <p class="panel-label">Coverage Map</p>
-                <h2>Where the observers are</h2>
-              </div>
+              <h2 class="panel-label map-panel__title">Coverage Map</h2>
             </div>
             <div class="region-filter region-filter--map hidden" id="region-filter"></div>
+            <!-- Heard / Not heard: scopes the map markers and the observer reports
+                 list together, like the region chips above it. -->
+            <div class="receipts-filter receipts-filter--map hidden" id="receipts-filter"></div>
             <p class="small-note" id="map-observer-note">Waiting for observer coordinates.</p>
             <div class="empty-state compact hidden" id="map-empty">
               No saved observer coordinates yet. The app will learn them from MQTT metadata and store them in <code>data/observer.json</code>.
@@ -259,16 +263,27 @@
                 <div class="sparkline" id="latency-sparkline" aria-hidden="true"></div>
                 <p class="small-note" id="latency-label">Awaiting receipt spread.</p>
               </article>
-              <div class="receipts-filter hidden" id="receipts-filter"></div>
               <div class="empty-state" id="receipts-empty">
                 No observer reports yet.
               </div>
               <div class="receipts" id="receipts"></div>
 
+              <!-- Phones only (720px and below): app.js moves the four
+                   data-phone-detail cards here from Current Health, so the map
+                   starts higher. Above Previous checks. Empty and hidden on
+                   wider screens. -->
+              <div class="more-results" id="more-results" hidden>
+                <div class="ledger-divider" aria-hidden="true"></div>
+                <div class="panel-header slim">
+                  <div>
+                    <h2>Message Details</h2>
+                  </div>
+                </div>
+                <div class="score-grid health-pocket__stats more-results__stats" id="more-results-stats"></div>
+              </div>
               <div class="ledger-divider" aria-hidden="true"></div>
               <div class="panel-header slim ledger-history-head">
                 <div>
-                  <p class="panel-label">Recent Sessions</p>
                   <h2>Previous checks</h2>
                 </div>
               </div>
@@ -279,7 +294,6 @@
             <article class="panel metrics-panel" id="system-metrics">
               <div class="panel-header slim">
                 <div>
-                  <p class="panel-label">Control Center</p>
                   <h2>System Telemetry</h2>
                 </div>
                 <div class="panel-actions">
@@ -339,6 +353,12 @@
         </footer>
       </section>
     </main>
+
+    <!-- Back to top (1.4.0): shown only while Show Additional Information is
+         open and the page is scrolled at least one screen down. -->
+    <button class="back-to-top" id="back-to-top" type="button" aria-label="Back to top" title="Back to top" hidden>
+      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
 
     <div class="drawer-scrim" id="drawer-scrim" aria-hidden="true"></div>
     <aside class="detail-drawer" id="detail-drawer" aria-hidden="true">

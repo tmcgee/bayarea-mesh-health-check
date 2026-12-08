@@ -11,7 +11,7 @@
 // that contains a point is where the server places it. Read-only: writes nothing.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadMeshcoreScopes } from '../lib/meshcore-scopes.js';
+import { loadMeshcoreScopes, scopeFilePaths } from '../lib/meshcore-scopes.js';
 import { loadOverrides, loadShapeLibrary, resolvePlaces } from '../lib/region-places.js';
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -21,11 +21,11 @@ const appPath = (value) => (path.isAbsolute(value) ? value : path.resolve(APP_DI
 function main() {
   if (!env('REGION_SHAPES_DIR')) throw new Error('REGION_SHAPES_DIR is not set');
   if (!env('MESHCORE_REGION_SCOPES_FILE')) throw new Error('REGION_SHAPES_DIR needs MESHCORE_REGION_SCOPES_FILE');
-  const scopes = loadMeshcoreScopes(appPath(env('MESHCORE_REGION_SCOPES_FILE')));
+  const scopes = loadMeshcoreScopes(scopeFilePaths(env('MESHCORE_REGION_SCOPES_FILE')).map(appPath));
   const library = loadShapeLibrary(appPath(env('REGION_SHAPES_DIR')));
   const overridesFile = env('REGION_OVERRIDES_FILE');
   const { overrides } = loadOverrides(overridesFile ? appPath(overridesFile) : '');
-  const resolved = resolvePlaces(scopes.tree, library, overrides);
+  const resolved = resolvePlaces(scopes.trees, library, overrides);
   const shapes = {};
   const candidates = resolved.candidates.map((entry) => {
     for (const id of entry.shapeIds) shapes[id] = shapes[id] || library.shapes.get(id).polygons;

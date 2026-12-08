@@ -7,6 +7,166 @@ patch fixes. Releases before 1.0.0 were `1.3.8+bayarea.1` to `1.3.8+bayarea.22`:
 upstream `v1.3.8` plus a Bay Area build counter. Sections named `vX.Y.Z` alone are
 upstream's own releases.
 
+## v1.4.0+upstream.1.3.8
+
+- `ws` 8.21.3 to 8.23.1, fixing a high-severity memory-exhaustion DoS via
+  unbounded automatic pong responses (GHSA-37g9-w4hg-h9qr). `mqtt` 5.16.1 to
+  5.17.0 for secure-transport and malformed-packet handling fixes. No other
+  lockfile changes; no settings or data migration.
+- Docker image hardening, as in upstream v1.4.3: the build applies Debian
+  security updates on top of `node:26-slim`, and npm, npx and Yarn are removed
+  from the runtime image after `npm ci` (the container starts with `node`).
+  Production runs under systemd and is unaffected.
+- Observers that are not scored are no longer on the map. Once a code has a
+  scoring target, the map shows that target plus any extra-reach observer that
+  heard it; an observer that was not active when the code was first heard (and
+  did not hear it), or a quiet extra-reach one, keeps its "Not scored" card in
+  the list but gets no marker, and the map frame and counts follow the scored
+  set. With no code yet, or while a live list is loading, every located
+  observer is shown as before.
+- Boundary smoke tests against the real server (`test/smoke/boundary.spec.js`,
+  `scripts/start-boundary-test-server.js`, a fourth Playwright project on port
+  3095 with a loopback control port 3195 for feeding it MQTT messages): three
+  out-of-area observers (a code in `outOfArea`, an unlisted code, an unlisted
+  code with a position outside the region) hear a code and never appear as a
+  card, marker or count; an observer that is not scored is listed but has no
+  marker. Both fail with the rule turned off.
+- Docs: `OBSERVER_RETENTION_SECONDS` default in ENVIRONMENT.md corrected to
+  14400 (was given as 0); `.env.bayarea.example` headline now matches
+  production ("Check your mesh reach across the Bay Area and beyond...").
+- The 5-second refresh no longer raises an unhandled error when it fails (a
+  server restart or a dropped connection). It used to report "Failed to fetch"
+  as an uncaught promise rejection on every tick; now the page keeps the last
+  snapshot and the next tick retries. The same goes for the check refresh that
+  follows a live (WebSocket) update.
+- Heard markers draw on top. A not-heard (red) marker sat over a heard (green)
+  one wherever they overlapped further south, since Leaflet stacks markers by
+  screen position. Heard markers now always draw above not-heard ones, and a
+  marker that turns heard moves up with it. Not-heard markers are 15px (were
+  16px, slash 10px, was 11px): the red ring on a dark fill read larger than the
+  filled green marker. Both stay in a 24px tap target.
+- Smaller buttons with icons. New Code, Copy, Share and Run Your Own Check are
+  38px tall with 14px text (were 46px, 16px); Light Mode, Install App and Bay
+  Area MeshCore are 34px with 13px text; the filter chips are unchanged. Each
+  keeps a 44px tap target. Icons: circular arrow (New Code), two sheets (Copy,
+  a check while "Copied"), box with up arrow (Share, a check while "Shared"),
+  sun or moon (theme), download arrow (Install App), outward arrow after Bay
+  Area MeshCore (opens a new tab). Less padding around the active code.
+- Install App shows in the phone footer whenever the browser offers an
+  install (Chrome and Edge, never iPhone Safari); it stays out of the header.
+- Shorter utility labels so the phone footer is one row down to 360px:
+  "Light" / "Dark" (accessible name "Switch to light/dark mode") and
+  "Install" ("Install app"). The community link reads "Bay Area Mesh": set
+  `EXTERNAL_LINK_LABEL=Bay Area Mesh` in `.env` (production's is yours to edit).
+- Install is hidden below 360px wide, so the phone footer stays on one row.
+- A code made while no observer was live (just after a restart, a broker
+  outage or a sleeping host) is no longer scored for its whole life against
+  the 7-day top-10 stand-in, which put nearly any send at 100% (MHC-A0EEDE read
+  58 of 58). The live list is taken once packets have been flowing for 2
+  minutes after the gap (`OBSERVER_LIVE_LIST_SETTLE_SECONDS`, default 120; on
+  the SacMesh feed about 95% of observers are back by then). Until then the
+  result says "Heard by N observers" with no percentage, ring or Regions
+  Reached, and a note explains why.
+- The installed app is named "Bay Area Mesh Health Check" (manifest and the
+  iPhone home-screen title). The browser bar colour starts at #07111d, matching
+  the manifest, instead of switching from #0b1220 at load. The offline cache
+  (now v15) no longer stores `/` (a redirect to /app) or the unused Turnstile
+  landing files. The manifest lists separate normal and maskable icons, with a
+  real 192px `logo-192.png`.
+- One heading per section: the small "Recent Sessions" and "Control Center"
+  labels are gone, leaving "Previous checks" and "System Telemetry" (the share
+  page's "Shared Control Center" label too). "Message Details" is a heading the
+  same size as "Previous checks".
+- Back to top. While Show Additional Information is open and the page is
+  scrolled at least one screen down, a round arrow button sits 16px from the
+  bottom right corner (clear of the iPhone home bar). It scrolls to the top
+  (instantly with reduced motion) and moves focus to the page title.
+- Phones (720px and below): the map starts higher, 1,393px down instead of
+  2,016px at 390px. The four Current Health cards that stay (Status, Observers
+  Reached, Regions Reached, Sender) sit two to a row; Repeaters Found, Longest
+  Packet, Message Packet and Matched Message move to a new "Message Details"
+  section in Show Additional Information, just above Previous checks
+  (both pages). On the app
+  page the header sentence is dropped (the three steps say the same) and
+  Light Mode, Install App and the Bay Area MeshCore link move to the footer;
+  the share page keeps its header so "Run Your Own Check" stays at the top.
+  Elements are moved, not copied, and go back when the screen widens.
+  Desktop is unchanged.
+- Full screen map. A button at the map's top right (diagonal arrows out;
+  arrows in to exit, named "Full screen map" / "Exit full screen") uses the
+  browser's Fullscreen API on the map. iPhone Safari has none, so there the map
+  fills the browser window instead, closed by the button, Escape or the back
+  gesture; the URL never changes. Use map center's icon is now a map pin, so the
+  old corner brackets no longer look like full screen.
+- Coverage map, less above it. The All / Heard / Not heard filter moved from
+  the reports panel to under the region chips and now also filters the map's
+  observer markers (outlines unchanged); the frame is fitted to every mapped
+  observer, so toggling never moves it. At phone widths (720px and below) the
+  region chips fold into one summary chip (current pick, count, status, caret)
+  that opens the full tree; picking All, an "All <place>" chip or a place with
+  no subregions folds it again, a place with subregions keeps it open. "Not
+  heard" reads "Not" at that width so the three buttons fit one line (its
+  name stays "Not heard"). Use my location and Use map center are icon buttons
+  on the map under the zoom buttons; the sentence saying what was picked stays
+  under the chips. The panel heading is one small "Coverage Map" line instead
+  of label plus "Where the observers are". At 390px the map starts about 195px
+  higher. Desktop keeps the full chip tree.
+- The uplink code list is the boundary. An observer with no position inside
+  the covered area is now in area only if its code is listed in `codes` or
+  `extraReach`; any other code is out of area and excluded everywhere: list,
+  map, counts, receipts and scores. Until now an unlisted code was kept, with
+  no region, so 40 Southern California observers (927.875 MHz, never able to
+  hear a Bay Area test) sat in the list, and on GoMesh an active one would have
+  been scored as a miss. Coordinates inside the boundary still win; a record
+  with no code (a repeater known from adverts) is not judged by code; a listed
+  code whose place does not resolve keeps its observers. `observerStats`
+  gains `unknownUplinkCodes` (`{ CODE: count }`), and unknown codes are still
+  logged once. `outOfArea` becomes an override that also excludes observers
+  located inside. Receipts from out-of-area observers are now dropped too,
+  which closes a gap where one could have counted as heard.
+
+- Extra reach. `regions/us-ca-uplink-codes.json` gains an `extraReach`
+  block for metros a test can reach by radio but too rarely to expect, and
+  lists Las Vegas (`LAS`, `VGT`) and Reno (`RNO`). Their observers are listed and their
+  receipts shown, marked extra reach, with a note beside the score, but they
+  are never in the scoring set. Until now they were unclassified, so all
+  thirteen (seven Las Vegas, six Reno) were expected observers on every Bay
+  Area test. Coordinates inside
+  the covered area still win, and an explicit allowlist is scored verbatim.
+  Reno has since become a region (below); Las Vegas stays extra reach.
+  On screen the label reads "Heard outside area" (detail line "outside area",
+  score note "Also heard by N observers in ..., outside the scored area"); the
+  code, settings and API keep the name extra reach (`extraReach`,
+  `extraReachLabel`).
+
+- Reno is a region. A second scope tree, `regions/us-nv-meshcore-scopes.json`
+  (ours: Nevada as proposed in MeshCore-Regions-North-America PR #1, root
+  `us` > `imw`, place `nv` with its 17 counties, codes unchanged), is loaded
+  after the California tree: `MESHCORE_REGION_SCOPES_FILE` now takes a
+  comma-separated list. The shape library gains Nevada
+  (`regions/shapes/us-32.geojson`, same Census file). Coverage adds Washoe,
+  Carson City, Storey, Douglas and Lyon under `nv`, which reads "Reno area".
+  `RNO` moves from `extraReach` to `codes` at `nv`. Clark (Las Vegas) is in
+  the tree but not covered, so `LAS` and `VGT` stay extra reach. A place with
+  a kind other than `state` no longer names a state by its name, so Nevada
+  County CA stays in California. Nineteen more scope names are recognised
+  (`us` is shared). The coarse outline thinning now re-thins any run whose
+  edges cross (Lyon County's narrow arm near Fernley), at half the tolerance,
+  until nothing crosses; California's outlines are unchanged.
+- Frequency rule. `regions/us-ca-uplink-codes.json` gains a `radio` block:
+  `reachableMHz` lists 910.525 (Bay Area) and 909.875 (Sacramento, by its
+  radio bridge), `toleranceMHz` 0.01. An observer whose status reports any
+  other frequency is outside radio reach and excluded everywhere, as an
+  out-of-area observer is: list, map, counts, receipts and scores. Reno's
+  911.0 observers are excluded; its 910.525 observers are scored. An observer
+  that reports no radio stays in. The frequency comes from the status
+  payload's `radio` (top level on GoMesh, under `status` on the Sacramento
+  feed; MHz or Hz), is kept in `observer.json` as `radioMhz`, and an empty
+  radio keeps the last value. `observerStats` gains `offFrequencyCount` and
+  `reachableMHz`; `outOfAreaCount` now counts the boundary alone. Omit the
+  block to turn the rule off.
+- `CIC` (Chico) added to `codes` at `butte`, anticipated.
+
 ## v1.3.1+upstream.1.3.8
 
 - Bridge leg fix. `BRIDGE_NODE_PREFIXES` now names the far-side node that

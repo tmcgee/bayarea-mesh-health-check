@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
 import {
-  loadMeshcoreScopes, recognizeMeshcoreScope, recordedMeshcoreScopes, scopeForSubregion,
+  loadMeshcoreScopes, scopeFilePaths, recognizeMeshcoreScope, recordedMeshcoreScopes, scopeForSubregion,
 } from './lib/meshcore-scopes.js';
 import { createScopeEvidence, advertRoleName } from './lib/scope-evidence.js';
 import { simplifySharedOutlines } from './lib/outline-simplify.js';
@@ -306,6 +306,17 @@ function resolveAppPath(filePath) {
     : path.resolve(APP_DIR, filePath);
 }
 
+// A status payload's `radio` is "freq,bw,sf,cr" (GoMesh: "910.525,62.5,7,5"; some
+// clients report Hz: "910525000,62500,..."). Returns the frequency in MHz, rounded to
+// kHz, or null when there is none: an empty or missing radio is unknown, never off.
+function parseRadioMhz(value) {
+  if (value == null || value === '') return null;
+  const first = typeof value === 'number' ? value : Number(String(value).split(',')[0].trim());
+  if (!Number.isFinite(first) || first <= 0) return null;
+  const mhz = first > 1e5 ? first / 1e6 : first;
+  return mhz >= 100 && mhz <= 3000 ? Math.round(mhz * 1000) / 1000 : null;
+}
+
 function parseObserversJson(filePath) {
   const resolved = resolveAppPath(filePath);
   if (!fs.existsSync(resolved)) {
@@ -351,7 +362,10 @@ function parseObserversJson(filePath) {
       const locationUpdatedAt = hasValidLocation && Number.isFinite(rawLocationUpdatedAt) && rawLocationUpdatedAt > 0
         ? rawLocationUpdatedAt
         : null;
-      if (name || uplink || hasValidLocation || hashBytes != null) {
+      // 1.4.0: the radio frequency last reported in a status payload, for the
+      // frequency rule before this run has heard the observer's status.
+      const radioMhz = parseRadioMhz(rawValue.radioMhz);
+      if (name || uplink || hasValidLocation || hashBytes != null || radioMhz != null) {
         profiles.set(key, {
           name: name || '',
           uplink: uplink || '',
@@ -359,6 +373,7 @@ function parseObserversJson(filePath) {
           lon: hasValidLocation ? lon : null,
           hashBytes,
           locationUpdatedAt,
+          ...(radioMhz != null ? { radioMhz } : {}),
         });
       }
     }
@@ -413,9 +428,8 @@ const UPLINK_CODES_FILE = envValue('UPLINK_CODES_FILE', '');
 // here). Blank disables name matching; a configured file that is missing or invalid fails
 // startup. Display only: recognition never changes scoring, observer selection or the map.
 const MESHCORE_REGION_SCOPES_FILE = envValue('MESHCORE_REGION_SCOPES_FILE', '');
-const meshcoreScopes = loadMeshcoreScopes(
-  MESHCORE_REGION_SCOPES_FILE ? resolveAppPath(MESHCORE_REGION_SCOPES_FILE) : '',
-);
+// 1.4.0: a comma-separated list of trees (California, then Nevada), each relative to the app.
+const meshcoreScopes = loadMeshcoreScopes(scopeFilePaths(MESHCORE_REGION_SCOPES_FILE).map(resolveAppPath));
 // Passive per-repeater scope evidence (bayarea.18, lib/scope-evidence.js): advert default
 // scopes and repeaters in scoped flood paths. Defaults to a file beside the activity file.
 const MESHCORE_SCOPE_EVIDENCE_FILE_PATH = resolveAppPath(envValue(
@@ -454,7 +468,8 @@ const APP_DESCRIPTION = envValue(
 const SITE_URL = normalizeSiteUrl(envValue('SITE_URL', ''));
 const CORESCOPE_URL = normalizeSiteUrl(envValue('CORESCOPE_URL', ''));
 const DISTANCE_UNIT = normalizeDistanceUnit(envValue('DISTANCE_UNIT', 'mi'));
-const PWA_APP_NAME = 'Mesh Reach';
+// The installed app's name, on the home screen and in the app switcher.
+const PWA_APP_NAME = 'Bay Area Mesh Health Check';
 // Footer links. Source and changes point at this fork; Based on credits upstream
 // (MIT, yellowcooln and contributors), which this fork branched from at v1.3.7.
 // Public face is the GitHub mirror; changes are made on GitLab and pushed there.
@@ -578,6 +593,15 @@ const OBSERVER_TARGET_MODE = envValue('OBSERVER_TARGET_MODE', 'top-window')
 // A percentage over a denominator of one or two is not a health score, it is a
 // coin flip wearing a grade. Below this many observers in the scoring set the
 // raw count is still reported but the percentage and the label are withheld.
+// After a gap with no packets at all (a restart, a broker outage, a sleeping
+// host) the live list refills as observers report again. Measured on the
+// SacMesh feed: about 60% back after 15s, 90% after 60s, 95% after 120s. A
+// code made during the gap is scored against the list taken this long after
+// packets resumed.
+const OBSERVER_LIVE_LIST_SETTLE_MS = Math.max(
+  0,
+  envNumber('OBSERVER_LIVE_LIST_SETTLE_SECONDS', 120),
+) * 1000;
 const OBSERVER_MIN_SCORING_SET = Math.max(
   1,
   Math.round(envNumber('OBSERVER_MIN_SCORING_SET', 3)),
@@ -953,7 +977,7 @@ function loadRegionModel() {
     try {
       const library = loadShapeLibrary(resolveAppPath(REGION_SHAPES_DIR));
       const { overrides, sha256 } = loadOverrides(REGION_OVERRIDES_FILE ? resolveAppPath(REGION_OVERRIDES_FILE) : '');
-      const resolved = resolvePlaces(meshcoreScopes.tree, library, overrides);
+      const resolved = resolvePlaces(meshcoreScopes.trees, library, overrides);
       logger.info(`[regions] shapes ${REGION_SHAPES_DIR} (manifest sha256 ${library.manifestSha256.slice(0, 12)}, ${library.shapes.size} shapes)`);
       if (REGION_OVERRIDES_FILE) {
         logger.info(`[regions] overrides ${REGION_OVERRIDES_FILE} (sha256 ${sha256 ? sha256.slice(0, 12) : 'none'})`);
@@ -1234,12 +1258,18 @@ function deriveRegionInfo(lat, lon) {
 // ---------- Uplink-code region classification ----------
 // GoMesh publishes on meshcore/<CODE>/<pubkey>/<stream>, where <CODE> is the
 // airport identifier of the uplink gateway's metro - not the node's own position.
-// UPLINK_CODES_FILE classifies codes explicitly: "codes" are in-area, and the
-// "outOfArea" block is the exclusion list. Observers on an out-of-area code are
-// ALWAYS excluded - they never enter the directory, the region hierarchy, or any
-// count - regardless of REGION_FALLBACK. A code in neither block stays
-// unclassified: the observer is listed with no region, exactly as upstream, and
-// the code is logged once so a new metro can be added deliberately. Setting
+// UPLINK_CODES_FILE lists the codes that belong here: "codes" are in-area and
+// "extraReach" codes are shown but never scored. Once the file is loaded the
+// list is the boundary for observers without a position: an observer is in
+// area if its own coordinates fall inside the covered area, or if it has no such
+// coordinates and uplinks through a listed code. An observer on any other code
+// is out of area and excluded outright: no directory entry, no region
+// hierarchy, no count, no receipt, no score. A record with no code yet (a
+// repeater known from adverts) is not judged by code. The "outOfArea"
+// block is an override that excludes a code even when the observer's own
+// coordinates are inside. Unknown codes are logged once each and reported in
+// observerStats.unknownUplinkCodes, so a new in-area metro surfaces and gets
+// listed deliberately. Setting
 // REGION_FALLBACK=uplink-code additionally lets a listed code stand in for the
 // region *group* of an observer that never publishes coordinates. Those
 // observers are ordinary scoring targets; the inferred group is used for
@@ -1254,20 +1284,42 @@ function normalizeUplinkCode(value) {
 function loadUplinkCodes() {
   const codes = new Map();
   const excluded = new Set();
+  const extraReach = new Map();
+  // Every code in the "codes" block belongs here, even one whose place does not
+  // resolve: a bad place name loses the region hint, never the observers.
+  const inArea = new Set();
+  const radio = { reachableMHz: new Map(), toleranceMHz: 0.01 };
   if (!UPLINK_CODES_FILE) {
-    return { codes, excluded };
+    return { codes, excluded, extraReach, inArea, radio };
   }
   const filePath = resolveAppPath(UPLINK_CODES_FILE);
   if (!fs.existsSync(filePath)) {
     logger.warn(`[regions] uplink code file not found: ${filePath}`);
-    return { codes, excluded };
+    return { codes, excluded, extraReach, inArea, radio };
   }
   let parsed = null;
   try {
     parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
   } catch (error) {
     logger.warn(`[regions] failed to parse ${filePath}: ${error.message}`);
-    return { codes, excluded };
+    return { codes, excluded, extraReach, inArea, radio };
+  }
+  // The frequency rule (1.4.0): the radio frequencies a test can reach. An observer
+  // reporting any other is outside radio reach (observerIsOffFrequency).
+  if (parsed?.radio && typeof parsed.radio === 'object' && !Array.isArray(parsed.radio)) {
+    const tolerance = Number(parsed.radio.toleranceMHz);
+    if (Number.isFinite(tolerance) && tolerance >= 0 && tolerance <= 1) radio.toleranceMHz = tolerance;
+    const table = parsed.radio.reachableMHz;
+    if (table && typeof table === 'object' && !Array.isArray(table)) {
+      for (const [rawMhz, label] of Object.entries(table)) {
+        const mhz = parseRadioMhz(rawMhz);
+        if (mhz == null) {
+          logger.warn(`[regions] radio.reachableMHz entry ${rawMhz} is not a frequency; ignored`);
+          continue;
+        }
+        radio.reachableMHz.set(mhz, String(label || '').trim());
+      }
+    }
   }
   if (parsed?.outOfArea && typeof parsed.outOfArea === 'object' && !Array.isArray(parsed.outOfArea)) {
     for (const rawCode of Object.keys(parsed.outOfArea)) {
@@ -1277,9 +1329,27 @@ function loadUplinkCodes() {
       }
     }
   }
+  // Extra reach: metros a test can reach by radio, but too rarely to expect.
+  // Their observers are listed and their receipts shown, but they are never in
+  // the scoring set. outOfArea wins over extraReach, and extraReach over codes.
+  if (parsed?.extraReach && typeof parsed.extraReach === 'object' && !Array.isArray(parsed.extraReach)) {
+    for (const [rawCode, rawValue] of Object.entries(parsed.extraReach)) {
+      const code = normalizeUplinkCode(rawCode);
+      if (!code) {
+        continue;
+      }
+      if (excluded.has(code)) {
+        logger.warn(`[regions] uplink code ${code} is in both outOfArea and extraReach; stays out of area`);
+        continue;
+      }
+      const isObject = rawValue && typeof rawValue === 'object' && !Array.isArray(rawValue);
+      const label = String((isObject ? rawValue.label : rawValue) || code).trim() || code;
+      extraReach.set(code, { label });
+    }
+  }
   const table = parsed?.codes && typeof parsed.codes === 'object' ? parsed.codes : parsed;
   if (!table || typeof table !== 'object' || Array.isArray(table)) {
-    return { codes, excluded };
+    return { codes, excluded, extraReach, inArea, radio };
   }
   // Version 2 names a place by code (`"place": "northbay"`); version 1 named a group
   // by display name (`"group": "North Bay"`), still read so an older file keeps working.
@@ -1292,6 +1362,11 @@ function loadUplinkCodes() {
     if (!code || excluded.has(code)) {
       continue;
     }
+    if (extraReach.has(code)) {
+      logger.warn(`[regions] uplink code ${code} is in both codes and extraReach; treated as extra reach`);
+      continue;
+    }
+    inArea.add(code);
     const isObject = rawValue && typeof rawValue === 'object' && !Array.isArray(rawValue);
     const named = String((isObject ? rawValue.place : '') || '').trim();
     const group = String((typeof rawValue === 'string' ? rawValue : isObject ? rawValue.group : '') || '').trim();
@@ -1304,7 +1379,7 @@ function loadUplinkCodes() {
       ? (named ? currentCode(regionModel, named) : placeByName.get(group) || '')
       : '';
     if (!place) {
-      logger.warn(`[regions] uplink code ${code} maps to unknown place "${named || group}", ignored`);
+      logger.warn(`[regions] uplink code ${code} maps to unknown place "${named || group}"; in area, no region hint`);
       continue;
     }
     codes.set(code, {
@@ -1313,19 +1388,29 @@ function loadUplinkCodes() {
       confidence: String((isObject && rawValue.confidence) || 'observed').trim().toLowerCase(),
     });
   }
-  return { codes, excluded };
+  return { codes, excluded, extraReach, inArea, radio };
 }
 
-const { codes: uplinkCodes, excluded: uplinkCodesOutOfArea } = loadUplinkCodes();
-const UPLINK_CODES_LOADED = uplinkCodes.size > 0 || uplinkCodesOutOfArea.size > 0;
+const {
+  codes: uplinkCodes,
+  excluded: uplinkCodesOutOfArea,
+  extraReach: uplinkCodesExtraReach,
+  inArea: uplinkCodesInArea,
+  radio: radioRule,
+} = loadUplinkCodes();
+const FREQUENCY_RULE_ENABLED = radioRule.reachableMHz.size > 0;
+const UPLINK_CODES_LOADED = uplinkCodesInArea.size > 0 || uplinkCodesOutOfArea.size > 0 || uplinkCodesExtraReach.size > 0;
 const REGION_FALLBACK_UPLINK = REGION_FALLBACK === 'uplink-code' && uplinkCodes.size > 0;
 if (UPLINK_CODES_LOADED) {
   logger.info(
-    `[regions] loaded ${uplinkCodes.size} in-area and ${uplinkCodesOutOfArea.size} out-of-area`
-    + ` uplink codes from ${UPLINK_CODES_FILE}; region fallback ${REGION_FALLBACK_UPLINK ? 'on' : 'off'}`,
+    `[regions] loaded ${uplinkCodesInArea.size} in-area, ${uplinkCodesExtraReach.size} extra-reach`
+    + ` and ${uplinkCodesOutOfArea.size} out-of-area uplink codes from ${UPLINK_CODES_FILE}; region fallback ${REGION_FALLBACK_UPLINK ? 'on' : 'off'}`,
   );
 } else if (REGION_FALLBACK === 'uplink-code') {
   logger.warn('[regions] REGION_FALLBACK=uplink-code needs UPLINK_CODES_FILE; fallback disabled');
+}
+if (FREQUENCY_RULE_ENABLED) {
+  logger.info(`[regions] frequency rule: reachable ${[...radioRule.reachableMHz.keys()].map((mhz) => mhz.toFixed(3)).join(', ')} MHz (±${radioRule.toleranceMHz})`);
 }
 
 function uplinkCodeIsOutOfArea(value) {
@@ -1333,23 +1418,100 @@ function uplinkCodeIsOutOfArea(value) {
   return Boolean(code && uplinkCodesOutOfArea.has(code));
 }
 
-// Codes in neither block are reported once each, so a new metro shows up in the
-// log instead of silently sitting in the directory with no region.
+// Unknown codes are logged once each, so a new metro shows up in the log
+// instead of being excluded unnoticed. observerStats.unknownUplinkCodes counts
+// the retained observers behind each one.
 const unclassifiedUplinkCodes = new Set();
 function noteUplinkCode(value) {
   const code = normalizeUplinkCode(value);
   if (!UPLINK_CODES_LOADED || !code || unclassifiedUplinkCodes.has(code)) {
     return;
   }
-  if (uplinkCodes.has(code) || uplinkCodesOutOfArea.has(code)) {
+  if (uplinkCodesInArea.has(code) || uplinkCodesOutOfArea.has(code) || uplinkCodesExtraReach.has(code)) {
     return;
   }
   unclassifiedUplinkCodes.add(code);
-  logger.warn(`[regions] uplink code ${code} is in neither codes nor outOfArea; region unresolved`);
+  logger.warn(`[regions] uplink code ${code} is not listed in codes or extraReach; its observers are out of area unless located inside`);
 }
 
+function uplinkCodeIsListed(value) {
+  const code = normalizeUplinkCode(value);
+  return Boolean(code && (uplinkCodesInArea.has(code) || uplinkCodesExtraReach.has(code)));
+}
+
+// Off frequency (1.4.0): the observer's status reports a radio frequency outside
+// radio.reachableMHz, so it cannot hear a test (Reno observers on 911.0). An observer
+// with no reported radio is never off frequency. Applies whatever the code or position.
+function observerIsOffFrequency(observer) {
+  if (!FREQUENCY_RULE_ENABLED || !observer) {
+    return false;
+  }
+  const mhz = parseRadioMhz(observer.radioMhz);
+  if (mhz == null) {
+    return false;
+  }
+  for (const reachable of radioRule.reachableMHz.keys()) {
+    if (Math.abs(reachable - mhz) <= radioRule.toleranceMHz + 1e-9) return false;
+  }
+  return true;
+}
+
+// Out of area: excluded from everything (see loadUplinkCodes). Without a codes
+// file nothing is classified and behaviour matches upstream. 1.4.0: an observer off
+// frequency is excluded the same way, so every caller of this function (directory,
+// receipts, scoring, scope evidence) treats it as outside: never shown or scored.
 function observerIsOutOfArea(observer) {
-  return uplinkCodeIsOutOfArea(observer?.uplinkCode);
+  return observerIsOutsideBoundary(observer) || observerIsOffFrequency(observer);
+}
+
+// The boundary alone: an outOfArea code, or a code in neither list and no position inside.
+function observerIsOutsideBoundary(observer) {
+  if (!UPLINK_CODES_LOADED || !observer) {
+    return false;
+  }
+  if (uplinkCodeIsOutOfArea(observer.uplinkCode)) {
+    return true;
+  }
+  if (observer.regionSource === 'coordinates') {
+    return false;
+  }
+  // No code at all is not evidence of being elsewhere: repeaters learned from
+  // adverts, and profiles not yet heard on a topic, carry none. Every observer
+  // that uplinks gets its code from the topic before anything else is handled.
+  const code = normalizeUplinkCode(observer.uplinkCode);
+  return Boolean(code) && !uplinkCodeIsListed(code);
+}
+
+// Unknown codes behind retained observers, for observerStats: { CODE: count }.
+function unknownUplinkCodeCounts(now = Date.now()) {
+  const counts = {};
+  for (const observer of observerState.values()) {
+    if (!observerIsRetained(observer, now) || observer.regionSource === 'coordinates') {
+      continue;
+    }
+    if (uplinkCodeIsOutOfArea(observer.uplinkCode) || uplinkCodeIsListed(observer.uplinkCode)) {
+      continue;
+    }
+    const code = normalizeUplinkCode(observer.uplinkCode);
+    if (code) {
+      counts[code] = (counts[code] || 0) + 1;
+    }
+  }
+  return Object.fromEntries(Object.entries(counts).sort(([a], [b]) => a.localeCompare(b)));
+}
+
+// Extra reach (see loadUplinkCodes): an extraReach uplink code, unless the
+// observer's own coordinates place it inside the covered area. Coordinates win
+// here exactly as they do for region placement.
+function observerExtraReach(observer) {
+  if (!observer || observerIsOutOfArea(observer) || observer.regionSource === 'coordinates') {
+    return null;
+  }
+  return uplinkCodesExtraReach.get(normalizeUplinkCode(observer.uplinkCode)) || null;
+}
+
+function observerKeyIsExtraReach(observerKey) {
+  return Boolean(observerExtraReach(observerState.get(normalizeKey(observerKey))));
 }
 
 // Coordinates always win. The uplink code is a coarse hint only: it places the
@@ -1373,7 +1535,8 @@ function observerRegionIsInferred(observer) {
   return Boolean(REGION_FALLBACK_UPLINK && observer?.regionSource === 'uplink-code');
 }
 
-// Only an out-of-area uplink code disqualifies an observer from scoring. A
+// Only being out of area (an unlisted or excluded uplink code and no position
+// inside) disqualifies an observer from scoring. A
 // missing position does NOT: an observer that publishes no coordinates still
 // hears the channel and still publishes a receipt, and that receipt is the only
 // thing scoring actually measures. Excluding those nodes threw away 13 of 35
@@ -1384,12 +1547,14 @@ function observerRegionIsInferred(observer) {
 // and stay strict: the coverage map plots lat/lon so an unlocated observer never
 // gets a marker, and scopeRegionCoverage() counts coordinate-derived places only,
 // so an uplink-inferred place cannot inflate Regions Reached.
+//
+// Extra-reach observers are not eligible either: they are shown, never expected.
 function observerIsScoringEligible(observerKey) {
   const observer = observerState.get(normalizeKey(observerKey));
   if (!observer) {
     return true;
   }
-  return !observerIsOutOfArea(observer);
+  return !observerIsOutOfArea(observer) && !observerExtraReach(observer);
 }
 
 function utcDayKey(timestamp = Date.now()) {
@@ -1557,6 +1722,8 @@ function serializeSessionRecord(session) {
       ? session.expectedObserverKeys.map(normalizeKey).filter(Boolean)
       : [],
     expectedObserverSource: String(session.expectedObserverSource || ''),
+    liveListEmptyAtCreation: Boolean(session.liveListEmptyAtCreation),
+    liveListSettleAt: Number(session.liveListSettleAt) || 0,
     receipts: [...(session.receipts?.values() || [])].map((receipt) => ({
       observerKey: normalizeKey(receipt.observerKey),
       observerHash: String(receipt.observerHash || '').trim().toUpperCase(),
@@ -1679,6 +1846,8 @@ function restoreSessionRecord(rawSession) {
     activeObserverPlaces: sanitizeObserverPlaces(rawSession.activeObserverPlaces),
     expectedObserverKeys,
     expectedObserverSource: String(rawSession.expectedObserverSource || ''),
+    liveListEmptyAtCreation: Boolean(rawSession.liveListEmptyAtCreation),
+    liveListSettleAt: Number(rawSession.liveListSettleAt) || 0,
     receipts,
   };
 }
@@ -1756,6 +1925,7 @@ function writeObserverNamesFile() {
       ...(lon != null ? { lon } : {}),
       ...(hashBytes != null ? { hashBytes } : {}),
       ...(locationUpdatedAt != null ? { locationUpdatedAt } : {}),
+      ...(parseRadioMhz(profile.radioMhz) != null ? { radioMhz: parseRadioMhz(profile.radioMhz) } : {}),
     };
   }
   writeJsonFileAtomic(OBSERVERS_FILE_PATH, payload);
@@ -1843,7 +2013,7 @@ function appendReseedLog(entry) {
 function computeRegionFingerprint() {
   const inputs = REGION_SHAPES_DIR
     ? [
-      ['tree', MESHCORE_REGION_SCOPES_FILE],
+      ...scopeFilePaths(MESHCORE_REGION_SCOPES_FILE).map((file, index) => [index ? `tree${index + 1}` : 'tree', file]),
       ['shapes', REGION_SHAPES_DIR ? path.join(REGION_SHAPES_DIR, 'manifest.json') : ''],
       ['overrides', REGION_OVERRIDES_FILE],
       ['uplinkCodes', UPLINK_CODES_FILE],
@@ -2098,6 +2268,7 @@ function createObserverRecord(observerKey) {
     lon,
     locationUpdatedAt,
     uplinkCode: uplinkCode || null,
+    radioMhz: parseRadioMhz(profile?.radioMhz),
     place: regionInfo.place,
     regionSource: regionInfo.regionSource,
     firstSeenAt: lastPacketAt,
@@ -2399,6 +2570,9 @@ function ensureObserverRecord(observerKey) {
   if (!observer.uplinkCode && profile?.uplink) {
     observer.uplinkCode = normalizeUplinkCode(profile.uplink) || null;
   }
+  if (observer.radioMhz == null && profile?.radioMhz != null) {
+    observer.radioMhz = parseRadioMhz(profile.radioMhz);
+  }
   return observer;
 }
 
@@ -2524,6 +2698,7 @@ function renderHtmlTemplate(template, request, pageTitleSuffix = '') {
     .replaceAll('__APP_META_DESCRIPTION__', escapeHtml(description))
     .replaceAll('__APP_META_URL__', escapeHtml(url))
     .replaceAll('__APP_META_IMAGE__', escapeHtml(imageUrl))
+    .replaceAll('__APP_PWA_NAME__', escapeHtml(PWA_APP_NAME))
     .replaceAll('__MAP_OBSERVER_SCOPE__', escapeHtml(MAP_OBSERVER_SCOPE));
 }
 
@@ -3162,7 +3337,8 @@ function scoreFor(expectedCount, observedCount, healthMeasured) {
 // One score per place that has at least one observer in the scoring set, keyed by
 // the place's code. A place with none is simply absent; the client says "no active
 // observers" for it.
-function sessionScopeScores(session, scoringKeys, seenKeys, healthMeasured) {
+function sessionScopeScores(session, scoringKeys, seenKeys, healthMeasured, liveListReason = null) {
+  const liveListMissing = Boolean(liveListReason);
   const seenSet = new Set(seenKeys.map(normalizeKey));
   const scopes = new Map();
   for (const rawKey of scoringKeys) {
@@ -3181,9 +3357,15 @@ function sessionScopeScores(session, scoringKeys, seenKeys, healthMeasured) {
     const entry = placeEntry(code);
     const hasShapedChildren = Boolean(entry?.children.some((child) => placeEntry(child)?.polygons.length));
     const observed = entries.filter((item) => seenSet.has(item.key)).length;
+    const score = scoreFor(entries.length, observed, healthMeasured);
+    if (liveListMissing && healthMeasured) {
+      score.healthRated = false;
+      score.healthUnratedReason = liveListReason;
+      score.healthLabel = healthLabel(score.healthPercent, healthMeasured, false);
+    }
     out[code] = {
-      ...scoreFor(entries.length, observed, healthMeasured),
-      regionCoverage: hasShapedChildren ? scopeRegionCoverage(entries, seenSet, entry.depth) : null,
+      ...score,
+      regionCoverage: hasShapedChildren && !liveListMissing ? scopeRegionCoverage(entries, seenSet, entry.depth) : null,
     };
   }
   return out;
@@ -3317,6 +3499,8 @@ function serializeObserver(observer) {
     regionInferred: observerRegionIsInferred(observer),
     uplinkCode: observer.uplinkCode ?? null,
     uplinkLabel: uplinkCodes.get(normalizeUplinkCode(observer.uplinkCode))?.label ?? null,
+    extraReach: Boolean(observerExtraReach(observer)),
+    extraReachLabel: observerExtraReach(observer)?.label ?? null,
     shortKey: shortKey(observer.key),
     packetCount: observer.packetCount,
     firstSeenAt: observer.firstSeenAt,
@@ -3372,9 +3556,8 @@ function observerDirectory() {
   const defaultKeys = new Set(defaultObserverTarget().keys);
   return [...observerState.values()]
     .filter((observer) => observerIsRetained(observer, now))
-    // An out-of-area uplink code excludes the observer outright - no directory
-    // entry, no counts, no selection, no map. This is unconditional whenever a
-    // code table is loaded.
+    // Out of area excludes the observer outright - no directory entry, no
+    // counts, no selection, no map - whenever a code table is loaded.
     .filter((observer) => !observerIsOutOfArea(observer))
     .sort((left, right) => {
       const leftDefault = defaultKeys.has(left.key) ? 1 : 0;
@@ -3686,6 +3869,9 @@ function serializeSession(session, request = null) {
         observerLabel: observer?.name || report.observerLabel,
         observerName: observer?.name || report.observerName,
         observerShortKey: shortKey(report.observerKey),
+        // Set below, once the scoring mode is known.
+        extraReach: false,
+        extraReachLabel: null,
         firstSeenAt: report.firstSeenAt,
         lastSeenAt: report.lastSeenAt,
         count: report.count,
@@ -3712,9 +3898,12 @@ function serializeSession(session, request = null) {
     });
 
   const expected = dedupe((session.expectedObserverKeys || []).map(normalizeKey));
+  // Out-of-area observers are never shown or scored, so their receipts are
+  // dropped here too (read live, so retained results follow the current file).
+  // An explicit allowlist is the user's own choice and is kept verbatim.
   const reports = session.allowlistEnabled && expected.length > 0
     ? allReports.filter((report) => expected.includes(normalizeKey(report.observerKey)))
-    : allReports;
+    : allReports.filter((report) => !observerIsOutOfArea(observerState.get(normalizeKey(report.observerKey))));
   for (const report of reports) {
     if (report.pathDistance != null && Number.isFinite(Number(report.pathDistance))) {
       report.displayDistance = report.pathDistance;
@@ -3750,7 +3939,25 @@ function serializeSession(session, request = null) {
         + `${unlocated === 1 ? 'has' : 'have'} no known position.`;
     }
   }
-  const seen = dedupe(reports.map((report) => normalizeKey(report.observerKey)));
+  // Extra reach: a receipt from an extra-reach observer is shown, and its path
+  // still counts toward repeaters and distance, because it is a real radio
+  // hearing. It never enters the score: not the heard count, not the
+  // denominator, not any scope score. Classification is read live, so it
+  // applies to retained results too. An explicit allowlist is the user's own
+  // choice and is scored verbatim, extra reach or not.
+  const allowlistScored = Boolean(session.allowlistEnabled && expected.length > 0);
+  const extraReachByKey = new Map();
+  for (const report of reports) {
+    const key = normalizeKey(report.observerKey);
+    const extra = allowlistScored ? null : observerExtraReach(observerState.get(key));
+    if (extra) {
+      report.extraReach = true;
+      report.extraReachLabel = extra.label;
+      extraReachByKey.set(key, extra.label);
+    }
+  }
+  const heardAll = dedupe(reports.map((report) => normalizeKey(report.observerKey)));
+  const seen = heardAll.filter((key) => !extraReachByKey.has(key));
   const repeaters = dedupe(
     reports.flatMap((report) =>
       Array.isArray(report.path)
@@ -3770,13 +3977,20 @@ function serializeSession(session, request = null) {
   // message landed on exactly 100% because seen became its own denominator.
   // activeObserverKeys is absent on sessions retained from an older build, so
   // those fall back to the former top-N roster.
-  const activeAtStart = dedupe((session.activeObserverKeys || []).map(normalizeKey));
+  const activeAtStart = dedupe((session.activeObserverKeys || []).map(normalizeKey))
+    // Sessions created before a code was classified snapshotted those observers
+    // as active; extra-reach and out-of-area ones leave the denominator on the
+    // next read.
+    .filter((key) => observerIsScoringEligible(key));
+  // Still nobody live when the message arrived: there is no honest denominator,
+  // so the score is withheld and only the heard count is reported.
+  const liveListMissing = Boolean(session.liveListEmptyAtCreation) && !allowlistScored && activeAtStart.length === 0;
   const scoringBaseline = OBSERVER_TARGET_MODE === 'active' && activeAtStart.length > 0
     ? activeAtStart
-    : expected;
-  const scoringKeys = session.allowlistEnabled && expected.length > 0
+    : (liveListMissing ? [] : expected);
+  const scoringKeys = allowlistScored
     ? expected
-    : dedupe([...scoringBaseline, ...seen]);
+    : dedupe([...scoringBaseline, ...seen]).filter((key) => !extraReachByKey.has(key) && !observerKeyIsExtraReach(key));
   const denominator = Math.max(1, scoringKeys.length);
   const percent = Math.round((seen.length / denominator) * 100);
   const seenSet = new Set(seen);
@@ -3792,10 +4006,15 @@ function serializeSession(session, request = null) {
   // A hand-picked or single-observer target is a reachability check, not a health
   // measurement. Report what was heard, withhold the grade, and say why.
   const scoringSetTooSmall = scoringKeys.length < OBSERVER_MIN_SCORING_SET;
-  const healthRated = healthMeasured && !scoringSetTooSmall;
-  const healthUnratedReason = healthMeasured && scoringSetTooSmall
-    ? 'target-too-small'
-    : null;
+  const healthRated = healthMeasured && !scoringSetTooSmall && !liveListMissing;
+  let healthUnratedReason = null;
+  if (healthMeasured && liveListMissing) {
+    healthUnratedReason = session.liveListSettleAt && Date.now() < session.liveListSettleAt
+      ? 'live-list-loading'
+      : 'live-list-empty';
+  } else if (healthMeasured && scoringSetTooSmall) {
+    healthUnratedReason = 'target-too-small';
+  }
   // Radio only: a bridged receipt's distance is never the headline figure.
   const longestPacketDistance = reports
     .filter((report) => !report.viaBridge)
@@ -3846,10 +4065,19 @@ function serializeSession(session, request = null) {
         }
       : null,
     expectedCount: denominator,
-    regionCoverage,
+    // Heard beyond the scored area; never part of expectedCount or healthPercent.
+    extraReach: {
+      count: extraReachByKey.size,
+      observers: [...extraReachByKey.entries()].map(([key, label]) => ({
+        key,
+        label: observerState.get(key)?.name || shortKey(key),
+        area: label,
+      })),
+    },
+    regionCoverage: liveListMissing ? null : regionCoverage,
     // Keyed by place code (`bayarea`, `northbay`, `sonoma`); same fields as the
     // top-level score, which is always the All score.
-    scopeScores: sessionScopeScores(session, scoringKeys, seen, healthMeasured),
+    scopeScores: sessionScopeScores(session, scoringKeys, seen, healthMeasured, liveListMissing ? healthUnratedReason : null),
     healthPercent: percent,
     healthMeasured: healthMeasured,
     healthRated,
@@ -3927,7 +4155,14 @@ function snapshotPayload() {
       uplinkCodesLoaded: UPLINK_CODES_LOADED,
       inferredRegionCount: directory.filter((observer) => observer.regionInferred).length,
       outOfAreaCount: [...observerState.values()]
-        .filter((observer) => observerIsRetained(observer) && observerIsOutOfArea(observer)).length,
+        .filter((observer) => observerIsRetained(observer) && observerIsOutsideBoundary(observer)).length,
+      // 1.4.0: inside the boundary but on a frequency a test cannot reach.
+      offFrequencyCount: [...observerState.values()]
+        .filter((observer) => observerIsRetained(observer) && !observerIsOutsideBoundary(observer)
+          && observerIsOffFrequency(observer)).length,
+      reachableMHz: [...radioRule.reachableMHz.keys()],
+      extraReachCount: directory.filter((observer) => observer.extraReach).length,
+      unknownUplinkCodes: UPLINK_CODES_LOADED ? unknownUplinkCodeCounts() : {},
     },
     results: {
       retentionSeconds: Math.round(RESULT_RETENTION_MS / 1000),
@@ -3966,12 +4201,21 @@ function serializeBootstrap(request) {
   };
 }
 
+// When packets resumed after a gap longer than the active window: the live
+// list is refilling from empty from that moment.
+let lastAnyObserverPacketAt = 0;
+let liveListRefillStartedAt = 0;
+
 function touchObserver(observerKey) {
   const observer = ensureObserverRecord(observerKey);
   if (!observer) {
     return null;
   }
   const now = Date.now();
+  if (now - lastAnyObserverPacketAt > OBSERVER_ACTIVE_WINDOW_MS) {
+    liveListRefillStartedAt = now;
+  }
+  lastAnyObserverPacketAt = now;
   if (!observer.firstSeenAt) {
     observer.firstSeenAt = now;
   }
@@ -4124,8 +4368,37 @@ function handleObserverMetadata(topic, observerKey, payloadBuffer) {
     changed = updateObserverName(observer.key, extractedName) || changed;
   }
   changed = updateObserverLocation(observer.key, extractObserverLocation(parsed)) || changed;
+  // 1.4.0: the radio frequency, for the frequency rule. GoMesh status has `radio` at
+  // the top level; the Sacramento feed nests it under `status`.
+  const statusObject = parsed.status && typeof parsed.status === 'object' ? parsed.status : null;
+  changed = updateObserverRadio(observer.key, parsed.radio ?? statusObject?.radio) || changed;
 
   return changed;
+}
+
+// Records a reported radio frequency; bails out unless it changed. An empty radio
+// leaves the last known value in place.
+function updateObserverRadio(observerKey, rawRadio) {
+  const mhz = parseRadioMhz(rawRadio);
+  const normalizedKey = normalizeKey(observerKey);
+  const observer = normalizedKey ? observerState.get(normalizedKey) : null;
+  if (mhz == null || !observer || observer.radioMhz === mhz) {
+    return false;
+  }
+  const wasOff = observerIsOffFrequency(observer);
+  observer.radioMhz = mhz;
+  const profile = observerProfiles.get(normalizedKey) || { name: '', uplink: '', lat: null, lon: null };
+  if (profile.radioMhz !== mhz) {
+    observerProfiles.set(normalizedKey, { ...profile, radioMhz: mhz });
+    scheduleObserverNamesWrite();
+  }
+  const isOff = observerIsOffFrequency(observer);
+  // Info only when the rule is what excludes it: an observer already outside the
+  // boundary (Southern California on 927.875) is noise at info level.
+  const line = `[observer] radio ${normalizedKey} -> ${mhz.toFixed(3)} MHz${isOff ? ' (off frequency: not shown or scored)' : ''}`;
+  if ((isOff || wasOff) && !observerIsOutsideBoundary(observer)) logger.info(line);
+  else logger.debug(line);
+  return true;
 }
 
 function matchSessionByCode(messageText, { includeExhausted = false } = {}) {
@@ -4175,6 +4448,57 @@ function explicitObserverAllowlist(requestedKeys = []) {
   };
 }
 
+function liveListCanRebuild(allowlistEnabled) {
+  return !allowlistEnabled && OBSERVER_TARGET_MODE === 'active' && KNOWN_OBSERVERS.length === 0;
+}
+
+// A code made while nobody was live would otherwise be scored for its whole
+// life against the 7-day top-N stand-in, which lands nearly any send on 100%
+// (MHC-A0EEDE: 58 of 58 against a list of 10). The first matched message sets
+// when to take the live list: now, or once packets have been flowing for
+// OBSERVER_LIVE_LIST_SETTLE_MS after the gap, whichever is later. Taking it at
+// the very first packet would catch a half-filled list. Until then the code
+// reports who heard it and no percentage.
+function scheduleLiveListRebuild(session, now = Date.now()) {
+  if (!session.liveListEmptyAtCreation || (session.activeObserverKeys || []).length > 0 || session.liveListSettleAt) {
+    return;
+  }
+  session.liveListSettleAt = Math.max(now, liveListRefillStartedAt + OBSERVER_LIVE_LIST_SETTLE_MS);
+  rebuildPendingLiveList(session, now);
+}
+
+function rebuildPendingLiveList(session, now = Date.now()) {
+  if (!session.liveListEmptyAtCreation || !session.liveListSettleAt || now < session.liveListSettleAt
+    || (session.activeObserverKeys || []).length > 0) {
+    return false;
+  }
+  const keys = activeObserverKeys(now);
+  if (keys.length === 0) {
+    return false;
+  }
+  session.activeObserverKeys = keys;
+  session.activeObserverPlaces = snapshotObserverPlaces(keys);
+  session.expectedObserverKeys = keys;
+  session.expectedObserverSource = 'active-at-match';
+  logger.info(`[session] ${session.code} live list taken after the gap (${keys.length} observers)`);
+  return true;
+}
+
+// Run from the 10-second prune loop, so a deferred list is taken on time and a
+// pending code retained across a restart still gets its list.
+function rebuildPendingLiveLists(now = Date.now()) {
+  let changed = false;
+  for (const session of sessions.values()) {
+    if (rebuildPendingLiveList(session, now)) {
+      changed = true;
+    }
+  }
+  if (changed) {
+    scheduleResultsWrite();
+  }
+  return changed;
+}
+
 function maybeMatchSession(packetInfo) {
   if (!packetInfo.messageHash || !packetInfo.messageBody) {
     return null;
@@ -4215,6 +4539,7 @@ function maybeMatchSession(packetInfo) {
   session.sender = displaySenderName(packetInfo.sender);
   session.channelHash = packetInfo.channelHash;
   session.channelName = packetInfo.channelName;
+  scheduleLiveListRebuild(session, packetInfo.seenAt);
   if (!Array.isArray(session.expectedObserverKeys) || session.expectedObserverKeys.length === 0) {
     session.expectedObserverKeys = [packetInfo.observerKey];
     session.expectedObserverSource = 'first-observer';
@@ -4593,9 +4918,12 @@ app.get('/manifest.webmanifest', (request, response) => {
     display_override: ['standalone', 'minimal-ui'],
     background_color: '#07111d',
     theme_color: '#07111d',
+    // Separate entries: Chrome flags one icon serving as both "any" and
+    // "maskable". The waves sit inside the maskable safe zone, so the same
+    // artwork works cropped to a circle.
     icons: [
       {
-        src: '/logo.png',
+        src: '/logo-192.png',
         sizes: '192x192',
         type: 'image/png',
         purpose: 'any',
@@ -4604,7 +4932,13 @@ app.get('/manifest.webmanifest', (request, response) => {
         src: '/logo.png',
         sizes: '512x512',
         type: 'image/png',
-        purpose: 'any maskable',
+        purpose: 'any',
+      },
+      {
+        src: '/logo.png',
+        sizes: '512x512',
+        type: 'image/png',
+        purpose: 'maskable',
       },
     ],
   }));
@@ -4913,6 +5247,11 @@ app.post(
       activeObserverPlaces: snapshotObserverPlaces(activeKeys),
       expectedObserverKeys: expected.keys.length > 0 ? expected.keys : [],
       expectedObserverSource: expected.source || '',
+      // Nobody was live (just after a restart or a broker outage). The first
+      // matched message rebuilds the list; until then nothing is scored against
+      // the 7-day stand-in. Only the live-window mode with no configured roster
+      // and no allowlist: anything else already has its own denominator.
+      liveListEmptyAtCreation: liveListCanRebuild(requestedAllowlist.enabled) && activeKeys.length === 0,
       receipts: new Map(),
     };
     sessions.set(session.id, session);
@@ -5069,7 +5408,8 @@ function startRuntime() {
     return;
   }
   pruneInterval = setInterval(() => {
-    const changed = pruneState();
+    const rebuilt = rebuildPendingLiveLists();
+    const changed = pruneState() || rebuilt;
     if (changed) {
       broadcastSnapshot(true);
     } else {
@@ -5153,9 +5493,11 @@ export function resetTestState() {
   }
   scopeEvidence.restore(null);
   lastSnapshotSentAt = 0;
+  lastAnyObserverPacketAt = 0;
+  liveListRefillStartedAt = 0;
 }
 
-export { flushScheduledWrites };
+export { flushScheduledWrites, rebuildPendingLiveLists };
 
 export function ingestMqttMessage(topic, payload) {
   const parts = String(topic || '').split('/');

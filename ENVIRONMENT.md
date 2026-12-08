@@ -97,7 +97,8 @@ The backend keeps packet handling scoped to the configured test channel.
 | `OBSERVER_TOP_COUNT` | `10` | Number of observers auto-selected when `KNOWN_OBSERVERS` is blank. |
 | `OBSERVER_HASH_DISPLAY_BYTES` | `1` | UI hash prefix width: `1` = `AB`, `2` = `ABCD`, `3` = `ABCDEF`. |
 | `OBSERVER_ACTIVE_WINDOW_SECONDS` | `900` | Active observer fallback window when no ranking history exists. |
-| `OBSERVER_RETENTION_SECONDS` | `0` | Age cutoff for dashboard/map observers. Set `0` to disable pruning. |
+| `OBSERVER_LIVE_LIST_SETTLE_SECONDS` | `120` | With `OBSERVER_TARGET_MODE=active`, a code made while no observer was live (after a restart or a broker outage) is scored against the live list taken this long after packets resumed, not the `OBSERVER_TOP_COUNT` stand-in. Until then it shows who heard it and no percentage. |
+| `OBSERVER_RETENTION_SECONDS` | `14400` | Age cutoff for dashboard/map observers (4 hours; values under 300 are raised to 300). Set `0` to disable pruning. |
 
 `OBSERVER_HASH_DISPLAY_BYTES` only changes display labels. It does not restrict
 which packets or path-hop sizes the app accepts.
@@ -133,7 +134,7 @@ Leave both `REGION_SHAPES_DIR` and `REGIONS_FILE` blank to disable region
 detection. The Bay Area deployment uses tree mode:
 
 ```env
-MESHCORE_REGION_SCOPES_FILE=regions/us-ca-meshcore-scopes.json
+MESHCORE_REGION_SCOPES_FILE=regions/us-ca-meshcore-scopes.json,regions/us-nv-meshcore-scopes.json
 REGION_SHAPES_DIR=regions/shapes
 REGION_OVERRIDES_FILE=regions/region-overrides.json
 ```
@@ -149,7 +150,7 @@ falls in, so the seed and the server cannot disagree about the boundary.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `MESHCORE_REGION_SCOPES_FILE` | blank | A matkam/meshcore-settings `regions.json` tree (format 2) whose codes are the MeshCore region scope names to recognise in matched receipts. Resolved against the app directory. Blank turns name matching off; scoped receipts are still marked as scoped. A configured file that is missing or invalid stops startup. |
+| `MESHCORE_REGION_SCOPES_FILE` | blank | A matkam/meshcore-settings `regions.json` tree (format 2) whose codes are the MeshCore region scope names to recognise in matched receipts. Resolved against the app directory. 1.4.0: a comma-separated list of trees, loaded in order into one set of places and names (a root entry such as `us` may repeat; any other repeated code fails startup). The Bay Area lists the California tree, then `regions/us-nv-meshcore-scopes.json`. Blank turns name matching off; scoped receipts are still marked as scoped. A configured file that is missing or invalid stops startup. |
 
 Each matched receipt records its transport code. A code that matches one listed
 name shows that name, a code matching more than one shows `Ambiguous: a or b`,

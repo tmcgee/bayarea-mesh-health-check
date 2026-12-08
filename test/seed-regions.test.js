@@ -15,14 +15,14 @@ const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_DIR = path.resolve(TEST_DIR, '..');
 const ENV = {
   PATH: process.env.PATH,
-  MESHCORE_REGION_SCOPES_FILE: 'regions/us-ca-meshcore-scopes.json',
+  MESHCORE_REGION_SCOPES_FILE: 'regions/us-ca-meshcore-scopes.json,regions/us-nv-meshcore-scopes.json',
   REGION_SHAPES_DIR: 'regions/shapes',
   REGION_OVERRIDES_FILE: 'regions/region-overrides.json',
 };
 
 function resolved() {
   return resolvePlaces(
-    loadMeshcoreScopes(path.join(REPO_DIR, ENV.MESHCORE_REGION_SCOPES_FILE)).tree,
+    loadMeshcoreScopes(ENV.MESHCORE_REGION_SCOPES_FILE.split(',').map((file) => path.join(REPO_DIR, file))).trees,
     loadShapeLibrary(path.join(REPO_DIR, ENV.REGION_SHAPES_DIR)),
     loadOverrides(path.join(REPO_DIR, ENV.REGION_OVERRIDES_FILE)).overrides,
   );
@@ -52,11 +52,13 @@ const python = spawnSync('python3', ['--version']).status === 0;
 
 test('seed-observers.py keeps and drops the same points as the server', { skip: !python && 'python3 not installed' }, () => {
   // Town centres inside coverage, then points outside it: Eureka (Humboldt,
-  // not covered), Reno (Nevada), Los Angeles (socal, not covered), the Pacific.
+  // not covered), Reno (inside since 1.4.0, the Reno area), Los Angeles (socal,
+  // not covered), the Pacific, Las Vegas (Clark, in the Nevada tree, not covered).
   const points = [
     [-122.4580, 38.2919], [-122.4194, 37.7749], [-121.8863, 37.3382], [-119.7871, 36.7378],
     [-119.8213, 38.6935], [-120.6596, 35.2828], [-121.6169, 39.1404], [-121.8375, 39.7285],
     [-124.1637, 40.8021], [-119.8138, 39.5296], [-118.2437, 34.0522], [-123.3, 38.0],
+    [-115.1398, 36.1699],
   ];
   const script = [
     'import json, runpy, sys',
@@ -72,5 +74,5 @@ test('seed-observers.py keeps and drops the same points as the server', { skip: 
   const kept = JSON.parse(result.stdout.trim().split('\n').at(-1));
   const places = resolved();
   assert.deepEqual(kept, points.map(([lon, lat]) => Boolean(assignPlace(places, lon, lat))));
-  assert.deepEqual(kept, [true, true, true, true, true, true, true, true, false, false, false, false]);
+  assert.deepEqual(kept, [true, true, true, true, true, true, true, true, false, true, false, false, false]);
 });

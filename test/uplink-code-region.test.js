@@ -32,6 +32,8 @@ const OBSERVER_KEYS = {
   outOfArea: '3333333333333333333333333333333333333333333333333333333333333333',
   conflicting: '4444444444444444444444444444444444444444444444444444444444444444',
   unknownCode: '5555555555555555555555555555555555555555555555555555555555555555',
+  unknownCodeLocated: '6666666666666666666666666666666666666666666666666666666666666666',
+  listedNoPlace: '7777777777777777777777777777777777777777777777777777777777777777',
 };
 
 async function withServer(run, { regionFallback = 'uplink-code' } = {}) {
@@ -140,10 +142,23 @@ async function withServer(run, { regionFallback = 'uplink-code' } = {}) {
         location: { latitude: 0.5, longitude: 0.5 },
       })),
     );
-    // Code absent from the table -> no region, but still listed.
+    // Code absent from the table, no position -> out of area, excluded.
     ingestMqttMessage(
       `meshcore/QQQ/${OBSERVER_KEYS.unknownCode}/status`,
       Buffer.from(JSON.stringify({ name: 'Unknown Code Observer' })),
+    );
+    // Same unknown code, but its own position is inside -> in area.
+    ingestMqttMessage(
+      `meshcore/QQQ/${OBSERVER_KEYS.unknownCodeLocated}/status`,
+      Buffer.from(JSON.stringify({
+        name: 'Unknown Code Located Inside',
+        location: { latitude: 0.5, longitude: 0.5 },
+      })),
+    );
+    // Listed code whose place does not resolve -> in area, no region hint.
+    ingestMqttMessage(
+      `meshcore/ZZZ/${OBSERVER_KEYS.listedNoPlace}/status`,
+      Buffer.from(JSON.stringify({ name: 'Listed No Place' })),
     );
 
     const response = await fetch(`${baseUrl}/api/bootstrap`);
@@ -218,7 +233,8 @@ test('out-of-area uplink codes are excluded from the observer directory', async 
   await withServer((payload) => {
     const directory = byKey(payload.observerDirectory);
     assert.equal(directory.has(OBSERVER_KEYS.outOfArea), false);
-    assert.equal(payload.observerStats.outOfAreaCount, 1);
+    // XXX (the override block) and QQQ (not listed anywhere).
+    assert.equal(payload.observerStats.outOfAreaCount, 2);
     assert.equal(
       payload.defaultObservers.some((observer) => observer.key === OBSERVER_KEYS.outOfArea),
       false,
@@ -227,14 +243,30 @@ test('out-of-area uplink codes are excluded from the observer directory', async 
   });
 });
 
-test('unknown uplink codes leave the region unresolved without excluding the observer', async () => {
+test('an unlisted uplink code is out of area unless the observer is located inside', async () => {
   await withServer((payload) => {
-    const unknown = byKey(payload.observerDirectory).get(OBSERVER_KEYS.unknownCode);
-    assert.ok(unknown, 'an unrecognised code is not the same as out-of-area');
-    assert.equal(unknown.uplinkCode, 'QQQ');
-    assert.equal(unknown.place, null);
-    assert.deepEqual(unknown.placePath, []);
-    assert.equal(unknown.regionInferred, false);
+    const directory = byKey(payload.observerDirectory);
+    assert.equal(directory.has(OBSERVER_KEYS.unknownCode), false, 'the code list is the boundary');
+    assert.equal(
+      payload.defaultObservers.some((observer) => observer.key === OBSERVER_KEYS.unknownCode),
+      false,
+    );
+    const located = directory.get(OBSERVER_KEYS.unknownCodeLocated);
+    assert.ok(located, 'coordinates inside win over an unlisted code');
+    assert.equal(located.place, 'alpha');
+    assert.equal(located.regionSource, 'coordinates');
+    // Reported so a new in-area metro surfaces; the located one is not counted.
+    assert.deepEqual(payload.observerStats.unknownUplinkCodes, { QQQ: 1 });
+  });
+});
+
+test('a listed code whose place does not resolve keeps its observers, with no region', async () => {
+  await withServer((payload) => {
+    const observer = byKey(payload.observerDirectory).get(OBSERVER_KEYS.listedNoPlace);
+    assert.ok(observer, 'a bad place name loses the region hint, never the observer');
+    assert.equal(observer.uplinkCode, 'ZZZ');
+    assert.equal(observer.place, null);
+    assert.equal(observer.regionInferred, false);
   });
 });
 
@@ -242,9 +274,10 @@ test('inferred observers are counted separately in the region tree', async () =>
   await withServer((payload) => {
     const node = (code) => payload.regionTree.find((entry) => entry.code === code);
     assert.equal(node('north').inferredCount, 1);
-    assert.equal(node('north').count, 2);
-    // Two located observers sit in Alpha; the inferred one adds no county count.
-    assert.equal(node('alpha').count, 2);
+    assert.equal(node('north').count, 3);
+    // Three located observers sit in Alpha (one on the unlisted QQQ code, in by
+    // its coordinates); the inferred one adds no county count.
+    assert.equal(node('alpha').count, 3);
     assert.equal(node('alpha').inferredCount, 0);
     assert.equal(payload.observerStats.inferredRegionCount, 1);
     assert.equal(payload.observerStats.regionFallback, 'uplink-code');
@@ -294,7 +327,8 @@ test('out-of-area exclusion applies even when REGION_FALLBACK is off', async () 
   await withServer((payload) => {
     const directory = byKey(payload.observerDirectory);
     assert.equal(directory.has(OBSERVER_KEYS.outOfArea), false, 'exclusion is unconditional');
-    assert.equal(payload.observerStats.outOfAreaCount, 1);
+    assert.equal(directory.has(OBSERVER_KEYS.unknownCode), false);
+    assert.equal(payload.observerStats.outOfAreaCount, 2);
     assert.equal(payload.observerStats.regionFallback, null);
 
     // With the fallback disabled the coordinate-less observer keeps no region.

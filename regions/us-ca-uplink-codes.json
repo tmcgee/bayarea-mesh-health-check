@@ -3,9 +3,12 @@
     "GoMesh publishes on meshcore/<CODE>/<pubkey>/<stream>, where <CODE> is the",
     "airport identifier of the uplink gateway's metro - NOT the node's own position.",
     "Use it only as a coarse hint for observers that never publish coordinates.",
-    "A code absent from BOTH blocks is currently left unclassified: its observers stay",
-    "listed with no region and the code is logged once. Absent does NOT mean excluded.",
-    "Only the outOfArea block excludes.",
+    "codes and extraReach are the boundary for observers with no position inside it:",
+    "an observer on any code not listed in either is out of area and excluded",
+    "everywhere (2026-11-24). Its own coordinates inside the boundary still win.",
+    "Unknown codes are logged once and reported in observerStats.unknownUplinkCodes.",
+    "extraReach lists metros that are shown but never scored. outOfArea is an override:",
+    "it excludes a code even when the observer's coordinates are inside.",
     "confidence=observed: seen on mqtt.gomesh.dev and cross-checked against the",
     "  polygon-derived place of at least one located observer publishing under it.",
     "confidence=anticipated: an airport identifier inside a county in",
@@ -14,7 +17,15 @@
     "Version 2 (1.2.0): `place` is a place code from the scope tree",
     "  (regions/us-ca-meshcore-scopes.json), never a county. Version 1 named a",
     "  `group` by display name; the server still reads that. San Joaquin North and",
-    "  South codes now name the tree's single centralvalley."
+    "  South codes now name the tree's single centralvalley.",
+    "Version 2, 1.4.0: RNO moved from extraReach to codes (user, 2026-11-29); Reno is",
+    "  an official region, the nv place in regions/us-nv-meshcore-scopes.json. CIC",
+    "  (Chico) added to butte, anticipated: no Chico observer yet.",
+    "radio (1.4.0): the frequency rule. An observer whose status reports a radio",
+    "  frequency not listed in reachableMHz (within toleranceMHz) is outside radio",
+    "  reach and excluded everywhere, as an out-of-area observer is: never shown or",
+    "  scored. An observer that reports no radio stays in. Omit the block to turn",
+    "  the rule off."
   ],
   "version": 2,
   "codes": {
@@ -202,12 +213,41 @@
       "place": "goldcountry",
       "label": "Mariposa",
       "confidence": "anticipated"
+    },
+    "CIC": {
+      "place": "butte",
+      "label": "Chico",
+      "confidence": "anticipated"
+    },
+    "RNO": {
+      "place": "nv",
+      "label": "Reno",
+      "confidence": "observed"
     }
   },
   "outOfArea": {
-    "$comment": "Authoritative exclusion list. Observers uplinking through these codes are removed from the directory, all counts, region chips, the map, and every selection - unconditionally, whether or not REGION_FALLBACK is set. A code in neither block is left unclassified: the observer stays listed with no region and the code is logged once.",
+    "$comment": "Override. Since 2026-11-24 any code not listed in codes or extraReach is already out of area, so these entries matter only for an observer whose own coordinates fall inside the boundary: on these codes it is excluded anyway. Observers here are removed from the directory, all counts, region chips, the map, and every selection, whether or not REGION_FALLBACK is set.",
     "MCO": "Orlando FL - the cluster REQUIRE_REGION_MATCH was added for",
     "PHL": "Philadelphia PA - single repeater",
     "MCI": "Kansas City MO - MoKanMesh, relayed onto the broker from out of state"
+  },
+  "extraReach": {
+    "$comment": "Extra reach: metros a Bay Area test can reach by radio, but too rarely to expect. Observers on these codes are listed and their receipts are shown, marked extra reach, but they are never in the scoring set: not in the default target, the heard count, the denominator or any region score. An observer whose own coordinates fall inside the covered area is in-area whatever its code. outOfArea wins over extraReach, and extraReach over codes. Each entry needs a label and the evidence for the radio link.",
+    "LAS": {
+      "label": "Las Vegas",
+      "evidence": "Same radio settings as the Bay Area (910.525/62.5/SF7/CR5, all observers on the Sacramento feed 2026-11-24). Las Vegas test codes were heard on the radio in Sonoma (user report, 2026-10-29), by a path through Reno (user report, 2026-11-24). Repeaters along US-95: Yerington, Tonopah, Scottys Junction."
+    },
+    "VGT": {
+      "label": "Las Vegas",
+      "evidence": "North Las Vegas airport code; one observer (NE Observer) on 910.525, same mesh as LAS."
+    }
+  },
+  "radio": {
+    "$comment": "910.525: the Bay Area (and Las Vegas, and part of Reno). 909.875: the Sacramento mesh, which a radio bridge (BD6E) links to the Bay Area (user, 2026-11-29: 'Sacramento uses a radio to bridge so that's OK'). Reno observers on 911.0 cannot hear a Bay Area test, so they are excluded; Reno observers on 910.525 are scored. Feed snapshot 2026-11-26: RNO 3 on 911.0, 2 on 910.525, Zoltar The White on 911.0; SMF observers mostly 909.875.",
+    "reachableMHz": {
+      "910.525": "Bay Area",
+      "909.875": "Sacramento (radio bridge)"
+    },
+    "toleranceMHz": 0.01
   }
 }

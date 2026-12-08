@@ -21,7 +21,8 @@ import { assignPlace, loadOverrides, loadShapeLibrary, resolvePlaces } from '../
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_DIR = path.resolve(TEST_DIR, '..');
-const MESHCORE_SCOPES_PATH = path.join(REPO_DIR, 'regions/us-ca-meshcore-scopes.json');
+const MESHCORE_SCOPES_PATH = ['regions/us-ca-meshcore-scopes.json', 'regions/us-nv-meshcore-scopes.json']
+  .map((file) => path.join(REPO_DIR, file)).join(',');
 const SHAPES_DIR = path.join(REPO_DIR, 'regions/shapes');
 const OVERRIDES_PATH = path.join(REPO_DIR, 'regions/region-overrides.json');
 

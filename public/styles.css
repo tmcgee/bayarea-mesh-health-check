@@ -1320,9 +1320,48 @@ body[data-page-mode="share"] .status-pill::before {
   padding: 4px 10px;
 }
 
-/* Location opt-in (1.1.0): two plain actions under the chips, then one or
-   two sentences saying what was picked. Dashed so they never read as a chip
-   that can be "active". */
+/* Phone widths fold the region tree into one summary chip (the current pick
+   and a caret) until it is tapped. Desktop never shows the summary. */
+.region-btn--summary {
+  display: none;
+  align-self: flex-start;
+  font-size: 0.82rem;
+}
+
+.region-btn__caret {
+  width: 0.45rem;
+  height: 0.45rem;
+  margin: -0.2rem 0 0 1px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+  transition: transform 150ms;
+}
+
+.region-filter.is-open .region-btn__caret {
+  margin-top: 0.2rem;
+  transform: rotate(-135deg);
+}
+
+.region-filter__tree {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+@media (max-width: 720px) {
+  .region-btn--summary {
+    display: inline-flex;
+  }
+
+  .region-filter:not(.is-open) .region-filter__tree {
+    display: none;
+  }
+}
+
+/* Location opt-in (1.1.0): the actions are icon buttons on the map (under the
+   zoom buttons); one or two sentences under the chips say what was picked. */
 .region-locate {
   display: grid;
   gap: 6px;
@@ -1330,19 +1369,61 @@ body[data-page-mode="share"] .status-pill::before {
 }
 
 .region-locate[hidden],
-.region-btn--locate[hidden] {
+.map-locate-control[hidden],
+.map-locate-control__btn[hidden] {
   display: none;
 }
 
-.region-btn--locate {
-  border-style: dashed;
-  font-size: 0.75rem;
-  padding: 4px 10px;
+.map-locate-control__btn {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid rgba(194, 245, 255, 0.12);
+  border-radius: 0;
+  background: rgba(7, 17, 29, 0.82);
+  color: var(--text);
+  cursor: pointer;
 }
 
-.region-btn--locate:disabled {
+.map-locate-control__btn + .map-locate-control__btn {
+  border-top: 0;
+}
+
+.map-locate-control__btn:first-child {
+  border-radius: 4px 4px 0 0;
+}
+
+.map-locate-control__btn:last-child {
+  border-radius: 0 0 4px 4px;
+}
+
+.map-locate-control__btn:only-child {
+  border-radius: 4px;
+}
+
+.map-locate-control__btn:hover,
+.map-locate-control__btn:focus-visible {
+  background: rgba(16, 34, 56, 0.92);
+}
+
+.map-locate-control__btn:disabled {
   cursor: progress;
   opacity: 0.6;
+}
+
+body[data-ui-theme="light"] .map-locate-control__btn {
+  border-color: rgba(43, 76, 124, 0.12);
+  background: rgba(255, 255, 255, 0.86);
+  color: #1f4ca6;
+}
+
+/* The coverage map's single small heading (label style, no big title). */
+.map-panel__title {
+  font-weight: 600;
 }
 
 .region-locate__status:empty {
@@ -1576,6 +1657,55 @@ body[data-page-mode="share"] .status-pill::before {
   display: none;
 }
 
+/* Full screen (1.4.0). The native API sizes the element itself; the
+   expanded fallback (iPhone Safari) fixes it over the browser window. */
+.observer-map:fullscreen {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.observer-map:-webkit-full-screen {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* !important: Leaflet sets an inline position: relative on its container. */
+.observer-map.observer-map--expanded {
+  position: fixed !important;
+  inset: 0;
+  z-index: 1000;
+  margin: 0 !important;
+  min-height: 0;
+  height: 100vh;
+  height: 100dvh;
+  border: 0 !important;
+  border-radius: 0 !important;
+}
+
+body.map-expanded {
+  overflow: hidden;
+}
+
+/* The map's ancestors each make a stacking layer (.map-section z-index 1 in
+   the isolated .workspace, .noc-shell z-index 1), which would leave later
+   panels and the footer over the fixed map. Lift them while it is expanded. */
+body.map-expanded .noc-shell,
+body.map-expanded .map-section {
+  z-index: 1000;
+}
+
+.map-fullscreen-control__btn {
+  border-radius: 4px;
+}
+
 .leaflet-container {
   background: radial-gradient(circle, rgba(7, 17, 29, 0.98), rgba(5, 11, 18, 0.98));
   color: var(--text);
@@ -1598,6 +1728,8 @@ body[data-page-mode="share"] .status-pill::before {
 }
 
 .observer-map-icon-shell {
+  display: grid;
+  place-items: center;
   background: transparent !important;
   border: 0 !important;
 }
@@ -1605,12 +1737,13 @@ body[data-page-mode="share"] .status-pill::before {
 .observer-map-icon {
   position: relative;
   display: block;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
   border-radius: 50%;
   border: 2px solid rgba(255, 255, 255, 0.8);
   background: rgba(8, 16, 28, 0.92);
-  box-shadow: 0 0 10px rgba(4, 9, 18, 0.4);
+  box-shadow: 0 0 9px rgba(4, 9, 18, 0.4);
 }
 
 .observer-map-icon::before {
@@ -1624,16 +1757,16 @@ body[data-page-mode="share"] .status-pill::before {
 .observer-map-icon::after {
   content: "";
   position: absolute;
-  inset: -8px;
+  inset: -7px;
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.2);
   opacity: 0.6;
-  animation: pulseRing 2.6s ease-out 3;
+  pointer-events: none;
 }
 
 .observer-map-icon.seen {
   background: color-mix(in srgb, var(--region-status-all) 90%, white 10%);
-  box-shadow: 0 0 16px var(--region-status-all-glow);
+  box-shadow: 0 0 14px var(--region-status-all-glow);
 }
 
 .observer-map-icon.seen::before {
@@ -1641,29 +1774,42 @@ body[data-page-mode="share"] .status-pill::before {
   height: 5px;
   border-radius: 50%;
   background: rgba(7, 17, 29, 0.92);
-  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.24);
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.24);
+}
+
+/* One flash and one expanding ring when a marker turns from not heard to
+   heard. Reduced motion is handled by the global rule further down. */
+.observer-map-icon.just-heard {
+  animation: heardFlash 0.6s ease-out 1;
+}
+
+.observer-map-icon.just-heard::after {
+  animation: heardRing 0.75s ease-out 1;
 }
 
 .observer-map-icon.missed {
+  /* 1px under the heard marker: the bright red ring on a dark fill reads
+     larger than the filled green one at the same size. */
+  width: 15px;
+  height: 15px;
   border-color: color-mix(in srgb, var(--region-status-none) 62%, white 38%);
   background: rgba(8, 16, 28, 0.98);
   box-shadow:
     inset 0 0 0 1px color-mix(in srgb, var(--region-status-none) 18%, transparent),
-    0 0 12px color-mix(in srgb, var(--region-status-none) 26%, transparent);
+    0 0 10px color-mix(in srgb, var(--region-status-none) 26%, transparent);
 }
 
 .observer-map-icon.missed::before {
   width: 2px;
-  height: 12px;
+  height: 10px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--region-status-none) 82%, white 18%);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--region-status-none) 36%, transparent);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--region-status-none) 36%, transparent);
   transform: translate(-50%, -50%) rotate(42deg);
 }
 
 .observer-map-icon.missed::after {
   opacity: 0.35;
-  animation: none;
 }
 
 .receipt-arrival {
@@ -1736,6 +1882,7 @@ body[data-page-mode="share"] .status-pill::before {
 
 /* Full row, or the auto-fit grid would seat this note in the first card slot. */
 .receipts-filter-note,
+.receipts-extra-note,
 .receipts-unscored-note {
   grid-column: 1 / -1;
   margin: 0;
@@ -1785,6 +1932,21 @@ body[data-page-mode="share"] .status-pill::before {
   flex-wrap: wrap;
   gap: 8px;
   margin: 12px 0 0;
+}
+
+/* Phone widths: "Not heard" reads "Not" so All / Heard / Not fit one line. */
+@media (max-width: 720px) {
+  .receipts-filter__long {
+    display: none;
+  }
+}
+
+/* Under the region chips in the map panel: same divider, so the two filters
+   read as one control block above the note and the map. */
+.receipts-filter--map {
+  margin-top: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
 }
 
 /* A not-heard observer has nothing to measure, so its card is head-only.
@@ -2267,13 +2429,39 @@ body[data-page-mode="share"] .share-hidden {
   }
 }
 
-@keyframes pulseRing {
+@keyframes heardFlash {
   0% {
-    transform: scale(0.86);
-    opacity: 0.85;
+    transform: scale(1);
+    box-shadow: 0 0 0 color-mix(in srgb, var(--region-status-all) 0%, transparent);
+  }
+  35% {
+    transform: scale(1.45);
+    box-shadow: 0 0 18px 6px color-mix(in srgb, var(--region-status-all) 70%, transparent);
+  }
+  70% {
+    transform: scale(0.94);
   }
   100% {
-    transform: scale(1.2);
+    transform: scale(1);
+    box-shadow: 0 0 14px var(--region-status-all-glow);
+  }
+}
+
+@keyframes heardRing {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.95;
+    border-width: 2px;
+    border-color: color-mix(in srgb, var(--region-status-all) 70%, white 30%);
+  }
+  99% {
+    transform: scale(2.2);
+    opacity: 0;
+    border-width: 2px;
+    border-color: color-mix(in srgb, var(--region-status-all) 70%, white 30%);
+  }
+  100% {
+    transform: scale(1);
     opacity: 0;
   }
 }
@@ -2691,7 +2879,8 @@ body[data-page-mode="share"] .share-hidden {
   gap: 12px;
 }
 
-.health-pocket .metric-card {
+.health-pocket .metric-card,
+.more-results .metric-card {
   padding: 12px 0;
   border-radius: 0;
   border-width: 0 0 1px;
@@ -3512,4 +3701,222 @@ body[data-ui-theme="light"] .additional-info[open] > .additional-info__summary {
 .scope-summary #scope-evidence {
   text-transform: none;
   letter-spacing: 0.04em;
+}
+
+
+/* Phones (1.4.0): the map starts higher. app.js moves four result cards into
+   "Message Details" under Show Additional Information and the header buttons
+   into the footer (app page); this pairs the remaining cards two to a row and
+   drops the header sentence, which repeats the three steps. */
+.more-results[hidden] {
+  display: none;
+}
+
+.more-results .panel-header {
+  margin-bottom: 12px;
+}
+
+@media (max-width: 720px) {
+  .health-pocket__stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 16px;
+  }
+
+  .health-pocket__stats .metric-card strong {
+    overflow-wrap: anywhere;
+  }
+
+  /* Message Details keeps one card per row: a message hash and the matched
+     text are long. */
+  .more-results__stats {
+    grid-template-columns: 1fr;
+  }
+
+  body[data-page-mode="app"] .hero-stage__lead .dock-lede {
+    display: none;
+  }
+
+  .site-footer .control-utility-actions--footer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin: 0 0 14px;
+  }
+
+  .site-footer .control-utility-actions--footer .control-button {
+    width: auto;
+  }
+}
+
+/* Back to top (1.4.0), bottom right, same paint as the map buttons. Under the
+   detail drawer (z-index 39/40) and the full-screen map. */
+.back-to-top {
+  position: fixed;
+  right: calc(16px + env(safe-area-inset-right, 0px));
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid rgba(194, 245, 255, 0.18);
+  border-radius: 50%;
+  background: rgba(7, 17, 29, 0.88);
+  color: var(--text);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+}
+
+.back-to-top[hidden],
+body.map-expanded .back-to-top {
+  display: none;
+}
+
+.back-to-top:hover,
+.back-to-top:focus-visible {
+  background: rgba(16, 34, 56, 0.95);
+}
+
+.back-to-top:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+body[data-ui-theme="light"] .back-to-top {
+  border-color: rgba(43, 76, 124, 0.18);
+  background: rgba(255, 255, 255, 0.92);
+  color: #1f4ca6;
+  box-shadow: 0 6px 18px rgba(43, 76, 124, 0.18);
+}
+
+/* Room under the footer so the last row (footer buttons on a phone) never
+   sits under the back to top button at the end of the page. */
+.additional-info[open] ~ .site-footer {
+  padding-bottom: 64px;
+}
+
+/* ---------- Button sizes and icons (1.4.0) ----------
+   Main actions (New Code, Copy, Share, Run Your Own Check) 38px tall with 14px
+   text; header/footer utilities (Light/Dark, Install, Bay Area Mesh)
+   34px with 13px text; the filter chips stay 29px. An invisible ::after keeps
+   each tap target 44px tall. Icons are CSS masks on ::before (or ::after for
+   the outward arrow), not markup, because app.js rewrites these buttons' text
+   ("Copied", "Dark Mode"). */
+:root {
+  --icon-refresh: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 11a8 8 0 1 0-2.34 5.66'/%3E%3Cpath d='M20 4v7h-7'/%3E%3C/svg%3E");
+  --icon-copy: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='9' width='11' height='11' rx='2'/%3E%3Cpath d='M5 15V6a2 2 0 0 1 2-2h8'/%3E%3C/svg%3E");
+  --icon-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7'/%3E%3C/svg%3E");
+  --icon-share: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3v12'/%3E%3Cpath d='M7.5 7.5L12 3l4.5 4.5'/%3E%3Cpath d='M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7'/%3E%3C/svg%3E");
+  --icon-sun: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='4'/%3E%3Cpath d='M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4'/%3E%3C/svg%3E");
+  --icon-moon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z'/%3E%3C/svg%3E");
+  --icon-external: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 4h6v6'/%3E%3Cpath d='M20 4l-9 9'/%3E%3Cpath d='M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5'/%3E%3C/svg%3E");
+  --icon-download: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4v11'/%3E%3Cpath d='M7 10l5 5 5-5'/%3E%3Cpath d='M5 20h14'/%3E%3C/svg%3E");
+}
+
+.primary-button,
+.ghost-button {
+  min-height: 38px;
+}
+
+.session-code-actions .control-button,
+#share-session,
+#start-own-check-link {
+  position: relative;
+  gap: 7px;
+  min-height: 38px;
+  padding: 8px 15px;
+  font-size: 0.875rem;
+  line-height: 1.2;
+}
+
+.control-utility-actions .control-button,
+.dock-brand .control-utility-actions .control-button,
+.dock-brand .control-utility-actions a.control-button {
+  position: relative;
+  gap: 6px;
+  min-height: 34px;
+  padding: 6px 13px;
+  font-size: 0.8125rem;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+}
+
+.session-code-actions .control-button::after,
+#share-session::after,
+#start-own-check-link::after,
+#ui-theme-toggle::after,
+#install-app-button::after {
+  content: "";
+  position: absolute;
+  inset: -3px 0;
+}
+
+#ui-theme-toggle::after,
+#install-app-button::after {
+  inset: -5px 0;
+}
+
+#new-session-button::before,
+#copy-session-code::before,
+#share-session::before,
+#ui-theme-toggle::before,
+#install-app-button::before,
+#external-link::after {
+  content: "";
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  background-color: currentColor;
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  mask: var(--icon) center / contain no-repeat;
+}
+
+#ui-theme-toggle::before,
+#install-app-button::before,
+#external-link::after {
+  width: 15px;
+  height: 15px;
+}
+
+/* The outward arrow sits after the name; the link has no ::after tap
+   extension, so its 34px plus the row gap is the target. */
+#external-link {
+  min-height: 34px;
+}
+
+#new-session-button { --icon: var(--icon-refresh); }
+#copy-session-code { --icon: var(--icon-copy); }
+#share-session { --icon: var(--icon-share); }
+#copy-session-code.is-flashed,
+#share-session.is-flashed { --icon: var(--icon-check); }
+#ui-theme-toggle { --icon: var(--icon-sun); }
+body[data-ui-theme="light"] #ui-theme-toggle { --icon: var(--icon-moon); }
+#install-app-button { --icon: var(--icon-download); }
+#external-link { --icon: var(--icon-external); }
+
+/* Install App: still kept out of the header, but on a phone the footer has
+   room, so it shows there whenever the browser offers an install. */
+.site-footer .control-utility-actions--footer #install-app-button:not(.hidden) {
+  display: inline-flex;
+}
+
+/* Below 360px the three footer buttons wrap to two rows, so Install gives
+   way; the browser's own menu still offers the install there. */
+@media (max-width: 359px) {
+  .site-footer .control-utility-actions--footer #install-app-button:not(.hidden) {
+    display: none;
+  }
+}
+
+/* Less padding around the active code. */
+.session-code {
+  padding: 14px 18px;
+}
+
+@media (max-width: 720px) {
+  .session-code {
+    padding: 11px 14px;
+  }
 }

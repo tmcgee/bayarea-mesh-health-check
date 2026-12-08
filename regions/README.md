@@ -6,9 +6,15 @@ The Bay Area deployment builds its regions from three files instead of one:
 
 - `us-ca-meshcore-scopes.json`: the MeshCore scope tree (the places and their
   nesting), pinned to matkam/meshcore-settings.
+- `us-nv-meshcore-scopes.json` (1.4.0): ours, Nevada as proposed in
+  MeshCore-Regions-North-America PR #1, loaded after the California tree
+  (`MESHCORE_REGION_SCOPES_FILE` lists both, comma-separated). Coverage uses
+  its Reno-area counties.
 - `shapes/`: the shape library, one GeoJSON file per state of Census county
   outlines keyed `us-<state FIPS><county FIPS>`, with `manifest.json`. Built by
   `node scripts/build-shapes.js`; never edited by hand.
+- `us-ca-uplink-codes.json`: uplink codes (`codes`, `extraReach`,
+  `outOfArea`) and, since 1.4.0, the frequency rule (`radio.reachableMHz`).
 - `region-overrides.json`: ours. `coverage` lists the places shown and scored,
   `shapes` gives a place its outline when its name does not match a county, and
   `exclude` removes places (and their counties from every other place).
