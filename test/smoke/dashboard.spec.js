@@ -1044,6 +1044,84 @@ test('outlines load coarse and swap to full detail for what is in view when zoom
   await expect.poll(async () => ((await lowellPath()) || '').split(/[ML]/).length).toBeGreaterThan(5);
 });
 
+// Once a check has a result the chips show heard / in this check, not the live
+// count (MHC-417EE0: "All regions 93" beside a 66/85 result). Per place the
+// numbers come from scopeScores, so a chip agrees with that region's score; All
+// uses the check's expected set. Before a result they keep the live count.
+// Same chips on the share page and the app page.
+test('region chips and the Heard / Not heard row count the check once it has a result, on both pages', async ({ page }) => {
+  const boston = mapObserver(MAP_TEST_KEYS.target, 'Boston Observer', 42.3601, -71.0589, 'Boston', 'North America');
+  const lowell = mapObserver(MAP_TEST_KEYS.neighbour, 'Lowell Observer', 42.65, -71.3, 'Lowell', 'New England');
+  const paris = mapObserver(MAP_TEST_KEYS.outside, 'Paris Observer', 48.8566, 2.3522, 'Paris', 'Europe');
+  boston.regionParent = 'Americas';
+  lowell.regionParent = 'Americas';
+  // A fourth observer is live now but was not in the check's set.
+  const late = mapObserver('D'.repeat(64), 'Late Observer', 42.36, -71.06, 'Boston', 'North America');
+  late.regionParent = 'Americas';
+  const boundaries = [
+    boundaryFeature('Americas', -71.5, 42, -70.5, 42.9),
+    boundaryFeature('Europe', 2, 48.5, 2.7, 49.2),
+    boundaryFeature('North America', -71.2, 42, -70.5, 42.5, 'Americas'),
+    boundaryFeature('New England', -71.5, 42.5, -71, 42.9, 'Americas'),
+  ];
+  const result = {
+    observedCount: 2,
+    healthPercent: 67,
+    healthLabel: 'GOOD',
+    healthMeasured: true,
+    scopeScores: {
+      americas: { observedCount: 1, expectedCount: 2, healthPercent: 50 },
+      europe: { observedCount: 1, expectedCount: 1, healthPercent: 100 },
+    },
+  };
+  const count = (name) => page.locator(`#region-filter .region-btn[data-place="${placeCode(name)}"] .region-btn__count`);
+  const allCount = page.locator('#region-filter .region-btn--all .region-btn__count');
+  const summaryCount = page.locator('#region-filter .region-btn--summary .region-btn__count');
+  const heardRow = page.locator('#receipts-filter .receipts-filter__btn');
+  const heardButton = (label) => heardRow.filter({ hasText: label === 'Not heard' ? /^Not/ : new RegExp(`^${label}`) });
+
+  for (const path of ['/share/map-session', '/app']) {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    if (path === '/app') {
+      await page.addInitScript(() => {
+        sessionStorage.setItem('mesh-health-check-session-id', 'map-session');
+        sessionStorage.setItem('mesh-health-check-session-history', JSON.stringify(['map-session']));
+      });
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openMockMapSession(page, [boston, lowell, paris, late], [boston, lowell, paris], 'test-carto-key', {
+      boundaries, seenKeys: [boston.key, paris.key], session: result, path,
+    });
+    await expect(allCount, path).toHaveText('2/3');
+    await expect(count('Americas'), path).toHaveText('1/2');
+    await expect(count('Europe'), path).toHaveText('1/1');
+    await expect(count('Americas')).toHaveAttribute('title', '1 of the 2 observers in this check heard it.');
+    // The Heard / Not heard row counts the check's set too: the late observer is
+    // listed (as not scored) but is not a miss.
+    await expect(heardRow, path).toHaveText([/All\s*3/, /Heard\s*2/, /Not\s*(heard)?\s*1/]);
+    await heardButton('Not heard').click();
+    await expect(page.locator('#receipts .receipt-card'), path).toHaveCount(1);
+    await heardButton('All').click();
+    // A region narrows both rows the same way.
+    await page.locator('#region-filter .region-btn[data-place="americas"]').click();
+    await expect(heardRow, path).toHaveText([/All\s*2/, /Heard\s*1/, /Not\s*(heard)?\s*1/]);
+    await page.locator('#region-filter .region-btn--all').click();
+    // The phone summary chip reads the same.
+    await page.setViewportSize({ width: 390, height: 900 });
+    await expect(summaryCount, path).toHaveText('2/3');
+  }
+
+  // Before a result: the live count, which includes the late observer.
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openMockMapSession(page, [boston, lowell, paris, late], [boston, lowell, paris], 'test-carto-key', {
+    boundaries, session: { healthLabel: 'WAITING', healthMeasured: false, healthPercent: 0 },
+  });
+  await expect(allCount).toHaveText('4');
+  await expect(count('Americas')).toHaveText('3');
+  await expect(heardRow).toHaveText([/All\s*4/, /Heard\s*0/, /Not\s*(heard)?\s*4/]);
+});
+
 // Nesting (1.2.0): one row of top-level places, then a row per level of the
 // selected path, each led by "All <place>" and indented by depth. A chip above
 // the selection on its path is marked within, not active.
@@ -1086,7 +1164,8 @@ test('nested places open a row per level and select everything under them', asyn
     }
     await expect(rows).toHaveCount(1);
     await expect(rows.first().locator('.region-btn')).toHaveText([/All regions/, /Americas/, /Europe/]);
-    await expect(chip('Americas').locator('.region-btn__count')).toHaveText('2');
+    // The mock check has a result with nothing heard, so the chip reads 0 of 2.
+    await expect(chip('Americas').locator('.region-btn__count')).toHaveText('0/2');
 
     await chip('Americas').click();
     await expect(chip('Americas')).toHaveClass(/active/);
@@ -2181,6 +2260,15 @@ test('intended-scope line reports a regional channel session against its heard c
 });
 
 test('step 1 offers the regional channels when the server lists them', async ({ page }) => {
+  // Only /api/bootstrap is rewritten below; the real socket's snapshot would
+  // carry the smoke server's empty list and, with the poll slowed to once a
+  // minute while the socket is healthy, nothing would put the names back.
+  await page.addInitScript(() => {
+    window.WebSocket = class {
+      addEventListener() {}
+      close() {}
+    };
+  });
   await page.goto('/app');
   // The smoke server loads no scope names, so the note stays hidden by default.
   await expect(page.locator('#regional-channel-note')).toBeHidden();
@@ -3143,4 +3231,325 @@ test('the copy handler refuses a dead code even with the button re-enabled', asy
   await expect(copy).toBeEnabled({ timeout: 10000 });
   await page.evaluate(() => { document.querySelector('#copy-session-code').click(); });
   await expect.poll(writes).toEqual(['MHC-LIFE01']);
+});
+
+// ---------- Stalled refreshes and dead sockets (phone backgrounded) ----------
+// Copying the code and switching to the MeshCore app to paste it backgrounds
+// the tab, and a phone can freeze it mid-request. The refresh waits for the one
+// before it, so one frozen request used to stop every later refresh, and a
+// socket dropped while the phone was away stayed "open" with no updates.
+
+async function stallPage(page, { socketMode = 'stub' } = {}) {
+  await page.addInitScript((mode) => {
+    window.__vis = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => window.__vis });
+    window.__sockets = [];
+    window.__sent = [];
+    window.WebSocket = class {
+      constructor() {
+        this.listeners = {};
+        this.closed = false;
+        window.__sockets.push(this);
+        if (mode !== 'stub') {
+          setTimeout(() => this.fire('open', {}), 0);
+        }
+        if (mode === 'chatty') {
+          // Open and talking, like the server's broadcast; window.__chatty
+          // set to false makes it go quiet.
+          this.readyState = 1;
+          window.__chatty = window.__chatty ?? true;
+          this.timer = setInterval(() => {
+            if (window.__chatty && !this.closed) this.fire('message', { data: '{"type":"pong"}' });
+          }, 3000);
+        }
+      }
+      addEventListener(type, listener) {
+        (this.listeners[type] ||= []).push(listener);
+      }
+      fire(type, event) {
+        for (const listener of this.listeners[type] || []) listener(event);
+      }
+      send(data) {
+        window.__sent.push(data);
+        if (mode === 'answers' && data === 'ping') {
+          setTimeout(() => this.fire('message', { data: '{"type":"pong"}' }), 0);
+        }
+      }
+      close() {
+        this.closed = true;
+        this.readyState = 3;
+        clearInterval(this.timer);
+      }
+    };
+    sessionStorage.setItem('mesh-health-check-session-id', 'life-session');
+    sessionStorage.setItem('mesh-health-check-session-history', JSON.stringify(['life-session']));
+  }, socketMode);
+}
+
+const heardLifeSession = () => lifeSession({
+  status: 'active',
+  useCount: 1,
+  usesRemaining: 2,
+  matchedAt: Date.now() - 5000,
+  sender: 'N6STALL',
+  messageBody: 'MHC-LIFE01',
+});
+
+const setVisibility = (page, value) => page.evaluate((v) => {
+  window.__vis = v;
+  document.dispatchEvent(new Event('visibilitychange'));
+}, value);
+
+test('returning to the tab cancels a frozen refresh, reconnects the socket and shows the result', async ({ page }) => {
+  await stallPage(page);
+  let phase = 'waiting';
+  let hung = 0;
+  await page.route('**/api/bootstrap', (route) => route.fulfill({
+    contentType: 'application/json',
+    body: JSON.stringify(mapBootstrap([])),
+  }));
+  await page.route('**/api/sessions/*', (route) => {
+    if (phase === 'hang') {
+      hung += 1;
+      return; // never answered, like a request frozen with the tab
+    }
+    return route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify(phase === 'heard' ? heardLifeSession() : lifeSession()),
+    });
+  });
+  await page.goto('/app');
+  await expect(page.locator('#session-code')).toHaveText('MHC-LIFE01');
+  await expect.poll(() => page.evaluate(() => window.__sockets.length)).toBe(1);
+
+  phase = 'hang';
+  await expect.poll(() => hung, { timeout: 8000 }).toBeGreaterThan(0);
+  phase = 'heard';
+  // The server has the result now, but the page is stuck behind the frozen
+  // request: the 5 s polls are skipped.
+  await page.waitForTimeout(5500);
+  await expect(page.locator('#sender-name')).not.toHaveText('N6STALL');
+
+  await setVisibility(page, 'hidden');
+  await page.waitForTimeout(2200);
+  await setVisibility(page, 'visible');
+  await expect(page.locator('#sender-name')).toHaveText('N6STALL', { timeout: 3000 });
+  const sockets = await page.evaluate(() => window.__sockets.map((s) => s.closed));
+  expect(sockets).toEqual([true, false]);
+});
+
+test('a refresh that never answers times out and polling resumes', async ({ page }) => {
+  await stallPage(page);
+  let hangNext = false;
+  let hung = 0;
+  let served = 0;
+  await page.route('**/api/bootstrap', (route) => {
+    if (hangNext) {
+      hangNext = false;
+      hung += 1;
+      return;
+    }
+    served += 1;
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify(mapBootstrap([])) });
+  });
+  await page.route('**/api/sessions/*', (route) => route.fulfill({
+    contentType: 'application/json',
+    body: JSON.stringify(lifeSession()),
+  }));
+  await page.goto('/app');
+  await expect(page.locator('#session-code')).toHaveText('MHC-LIFE01');
+  hangNext = true;
+  await expect.poll(() => hung, { timeout: 8000 }).toBe(1);
+  const before = served;
+  // 12 s deadline plus at most one 5 s poll interval.
+  await expect.poll(() => served, { timeout: 25000 }).toBeGreaterThan(before);
+});
+
+test('a socket that goes quiet is pinged and replaced when nothing answers', async ({ page }) => {
+  await page.clock.install();
+  await stallPage(page, { socketMode: 'silent' });
+  await page.route('**/api/bootstrap', (route) => route.fulfill({
+    contentType: 'application/json',
+    body: JSON.stringify(mapBootstrap([])),
+  }));
+  await page.route('**/api/sessions/*', (route) => route.fulfill({
+    contentType: 'application/json',
+    body: JSON.stringify(lifeSession()),
+  }));
+  await page.goto('/app');
+  await expect(page.locator('#session-code')).toHaveText('MHC-LIFE01');
+  await page.clock.runFor(1000);
+  await expect.poll(() => page.evaluate(() => window.__sockets.length)).toBe(1);
+  await page.clock.runFor(45000);
+  const result = await page.evaluate(() => ({
+    sockets: window.__sockets.map((s) => s.closed),
+    pinged: window.__sent.includes('ping'),
+  }));
+  expect(result.pinged).toBe(true);
+  expect(result.sockets.length).toBeGreaterThanOrEqual(2);
+  expect(result.sockets[0]).toBe(true);
+  expect(result.sockets.at(-1)).toBe(false);
+});
+
+test('a socket that answers the ping is kept', async ({ page }) => {
+  await page.clock.install();
+  await stallPage(page, { socketMode: 'answers' });
+  await page.route('**/api/bootstrap', (route) => route.fulfill({
+    contentType: 'application/json',
+    body: JSON.stringify(mapBootstrap([])),
+  }));
+  await page.route('**/api/sessions/*', (route) => route.fulfill({
+    contentType: 'application/json',
+    body: JSON.stringify(lifeSession()),
+  }));
+  await page.goto('/app');
+  await expect(page.locator('#session-code')).toHaveText('MHC-LIFE01');
+  await page.clock.runFor(1000);
+  await page.clock.runFor(90000);
+  const result = await page.evaluate(() => ({
+    sockets: window.__sockets.length,
+    pings: window.__sent.filter((d) => d === 'ping').length,
+  }));
+  expect(result.pings).toBeGreaterThan(0);
+  expect(result.sockets).toBe(1);
+});
+
+// The real server answers the page's heartbeat.
+test('the server answers a WebSocket ping with a pong', async ({ page }) => {
+  await page.goto('/app');
+  const reply = await page.evaluate(() => new Promise((resolve, reject) => {
+    const socket = new WebSocket(`ws://${window.location.host}`);
+    const timer = setTimeout(() => reject(new Error('no pong')), 5000);
+    socket.addEventListener('open', () => socket.send('ping'));
+    socket.addEventListener('message', (event) => {
+      const message = JSON.parse(event.data);
+      if (message.type === 'pong') {
+        clearTimeout(timer);
+        socket.close();
+        resolve(message.type);
+      }
+    });
+  }));
+  expect(reply).toBe('pong');
+});
+
+// An expired code cannot change on the server, so the app keeps its copy and
+// stops downloading it; the live check goes on refreshing.
+function countSessionFetches(page) {
+  const counts = {};
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url());
+    const match = pathname.match(/^\/api\/sessions\/(.+)$/);
+    if (match) {
+      counts[match[1]] = (counts[match[1]] || 0) + 1;
+    }
+  });
+  return counts;
+}
+
+test('an expired previous check is fetched once and kept, while the live check keeps refreshing', async ({ page }) => {
+  const counts = countSessionFetches(page);
+  await openHistoryPage(page);
+  await expect(page.locator('#session-code')).toHaveText('MHC-LIFE01');
+  // Two more 5 s polls.
+  const before = counts['life-session'];
+  for (let poll = 0; poll < 2; poll += 1) {
+    await page.waitForResponse((response) => new URL(response.url()).pathname === '/api/sessions/life-session');
+  }
+  expect(counts['life-session']).toBeGreaterThanOrEqual(before + 2);
+  expect(counts['old-session']).toBe(1);
+  // Still listed, from the kept copy.
+  await page.locator('#additional-info-toggle').click();
+  await expect(page.locator('#session-history')).toContainText('MHC-OLD001');
+  const tracked = await page.evaluate(() => JSON.parse(sessionStorage.getItem('mesh-health-check-session-history')));
+  expect(tracked).toEqual(['life-session', 'old-session']);
+});
+
+test('an exhausted check keeps refreshing until its code expires', async ({ page }) => {
+  const counts = countSessionFetches(page);
+  await openHistoryPage(page);
+  await page.route('**/api/sessions/old-session', (route) => route.fulfill({
+    contentType: 'application/json',
+    body: JSON.stringify(lifeSession({
+      id: 'old-session', code: 'MHC-OLD001', status: 'exhausted',
+      useCount: 3, usesRemaining: 0, matchedAt: Date.now() - 2000,
+    })),
+  }));
+  await page.reload();
+  await expect(page.locator('#session-code')).toHaveText('MHC-LIFE01');
+  const before = counts['old-session'] || 0;
+  for (let poll = 0; poll < 2; poll += 1) {
+    await page.waitForResponse((response) => new URL(response.url()).pathname === '/api/sessions/old-session');
+  }
+  expect(counts['old-session']).toBeGreaterThanOrEqual(before + 2);
+});
+
+test('a kept check is dropped without a request once its result retention passes', async ({ page }) => {
+  const counts = countSessionFetches(page);
+  await openHistoryPage(page);
+  await page.route('**/api/sessions/old-session', (route) => route.fulfill({
+    contentType: 'application/json',
+    body: JSON.stringify(lifeSession({
+      id: 'old-session', code: 'MHC-OLD001', status: 'expired',
+      createdAt: Date.now() - 3600000, expiresAt: Date.now() - 3000000, matchedAt: Date.now() - 3500000,
+      useCount: 1, usesRemaining: 2,
+      resultExpiresAt: Date.now() + 1500,
+    })),
+  }));
+  await page.reload();
+  await expect(page.locator('#session-code')).toHaveText('MHC-LIFE01');
+  await expect.poll(
+    () => page.evaluate(() => JSON.parse(sessionStorage.getItem('mesh-health-check-session-history'))),
+    { timeout: 12000 },
+  ).toEqual(['life-session']);
+  // Fetched at load only (the reload's one, plus the first page load's).
+  expect(counts['old-session']).toBeLessThanOrEqual(2);
+  await page.locator('#additional-info-toggle').click();
+  await expect(page.locator('#session-history')).not.toContainText('MHC-OLD001');
+});
+
+// /api/bootstrap repeats the socket's snapshot, so while the socket is open and
+// talking the poll runs once a minute instead of every 5 s.
+async function countedBootstrap(page) {
+  const counter = { count: 0 };
+  await page.route('**/api/bootstrap', (route) => {
+    counter.count += 1;
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify(mapBootstrap([])) });
+  });
+  await page.route('**/api/sessions/*', (route) => route.fulfill({
+    contentType: 'application/json',
+    body: JSON.stringify(lifeSession()),
+  }));
+  return counter;
+}
+
+for (const path of ['/app', '/share/life-session']) {
+  test(`${path.split('/')[1]} page polls bootstrap once a minute while the socket is healthy`, async ({ page }) => {
+    await page.clock.install();
+    await stallPage(page, { socketMode: 'chatty' });
+    const bootstrap = await countedBootstrap(page);
+    await page.goto(path);
+    await expect(page.locator('#session-code')).toHaveText('MHC-LIFE01');
+    await page.clock.runFor(1000);
+    const before = bootstrap.count;
+    await page.clock.runFor(125000);
+    // Every 5 s would be 25 more; once a minute is 2.
+    expect(bootstrap.count - before).toBeGreaterThanOrEqual(1);
+    expect(bootstrap.count - before).toBeLessThanOrEqual(3);
+  });
+}
+
+test('the 5 s bootstrap poll returns as soon as the socket goes quiet', async ({ page }) => {
+  await page.clock.install();
+  await stallPage(page, { socketMode: 'chatty' });
+  const bootstrap = await countedBootstrap(page);
+  await page.goto('/app');
+  await expect(page.locator('#session-code')).toHaveText('MHC-LIFE01');
+  await page.clock.runFor(30000);
+  await page.evaluate(() => { window.__chatty = false; });
+  // Healthy for 15 s after the last frame, then polled every 5 s.
+  await page.clock.runFor(16000);
+  const before = bootstrap.count;
+  await page.clock.runFor(20000);
+  expect(bootstrap.count - before).toBeGreaterThanOrEqual(3);
 });

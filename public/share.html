@@ -53,6 +53,10 @@
                    around the channel chip is written into the span text by
                    app.js so a leading comma cannot be stranded on its own line. -->
               <p class="dock-lede lede"><span id="hero-description-prefix">This page is read-only. Review the result from </span><strong id="hero-channel">#health-check</strong><span id="hero-description-suffix"> or open the full dashboard to run your own check.</span></p>
+              <!-- Phones (720px and below): app.js moves Run Your Own Check here
+                   and the utility buttons to the footer, as on the app page, so
+                   the page's main action leads. Empty on wider screens. -->
+              <div class="share-primary-actions" id="share-primary-actions" hidden></div>
               <div class="control-utility-actions">
                 <button class="control-button ghost-button" id="ui-theme-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode">
                   Light
@@ -74,38 +78,28 @@
 
         <section class="command-grid">
           <article class="panel command-panel marquee-panel share-hero-card" id="command-center">
-            <div class="panel-header">
-              <div>
-                <p class="panel-label">Retained Session</p>
-                <h2>Shared Control</h2>
-              </div>
+            <!-- One line instead of the old "Retained Session / Shared Control"
+                 card: the code is a record here, not something to send, so it
+                 is no longer a large copyable box. -->
+            <p class="share-result-line" id="share-result-line">
+              <span class="share-result-line__label" id="session-code-label">Result for</span>
+              <strong class="share-result-line__code" id="session-code">...</strong>
+              <span class="share-result-line__sep" aria-hidden="true">·</span>
+              <span class="share-result-line__note" id="session-share-note">Shared links are kept for one week by default.</span>
+            </p>
+            <!-- Only shown when the shared result is gone. -->
+            <p class="session-instructions" id="session-instructions" hidden>
+              Loading shared result…
+            </p>
+            <!-- Kept for app.js, which binds to them on every page; never shown here. -->
+            <div class="share-hidden" hidden>
+              <div class="session-code-expiry" id="session-code-expiry" hidden></div>
+              <button class="control-button ghost-button copy-button" id="copy-session-code" type="button">
+                Copy
+              </button>
             </div>
 
             <div class="marquee-layout">
-              <div class="session-sequence">
-                <div class="session-code-row">
-                  <div class="session-code-block">
-                    <span class="meta-label" id="session-code-label">Shared Code</span>
-                    <div class="session-code" id="session-code">...</div>
-                    <div class="session-code-expiry share-hidden" id="session-code-expiry" hidden></div>
-                  </div>
-                  <div class="session-code-actions">
-                    <button class="control-button ghost-button copy-button share-hidden" id="copy-session-code" type="button">
-                      Copy
-                    </button>
-                    <button class="control-button ghost-button copy-button" id="share-session" type="button">
-                      Share
-                    </button>
-                  </div>
-                </div>
-                <p class="session-instructions" id="session-instructions">
-                  Loading shared result…
-                </p>
-                <p class="small-note session-share-note" id="session-share-note">
-                  Shared links are kept for one week by default.
-                </p>
-              </div>
-
               <section class="health-pocket">
                 <div class="health-pocket__head">
                   <div>
@@ -128,8 +122,12 @@
                   <p class="health-note extra-reach-note hidden" id="extra-reach-note"></p>
 
                   <div class="score-grid health-pocket__stats">
+                    <!-- The app page's Status describes the code, which lives ten
+                         minutes; a shared link lasts a week, so here it would
+                         nearly always read EXPIRED. The send time says how old
+                         the result is instead. Same id, so app.js fills it. -->
                     <div class="metric-card">
-                      <span class="metric-label">Status</span>
+                      <span class="metric-label">Sent</span>
                       <strong id="session-status">--</strong>
                     </div>
                     <div class="metric-card">
@@ -186,6 +184,23 @@
               No saved observer coordinates yet. The app will learn them from MQTT metadata and store them in <code>data/observer.json</code>.
             </div>
             <div class="observer-map" id="observer-map"></div>
+          </article>
+        </section>
+
+        <!-- Share sits after the map, where the app page has it. On this page it
+             passes the same result on. -->
+        <section class="dashboard-grid share-section">
+          <article class="panel share-panel">
+            <div class="session-share-invite">
+              <div class="session-share-invite__copy">
+                <p class="session-share-invite__text">
+                  Pass this result on to someone.
+                </p>
+              </div>
+              <button class="control-button ghost-button copy-button" id="share-session" type="button">
+                Share this result
+              </button>
+            </div>
           </article>
         </section>
 

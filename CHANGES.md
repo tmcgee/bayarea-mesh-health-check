@@ -9,6 +9,100 @@ upstream's own releases.
 
 ## v1.4.0+upstream.1.3.8
 
+- Region chips show heard out of the check once it has a result (app page and
+  share page). They used to show how many observers are listed now, so a
+  check reading 66/85 sat beside "All regions 93" (MHC-417EE0): the live
+  count moves during a check and includes observers that were not in its set.
+  Now "All regions 66/85", "Bay Area 24/30" and so on; per place the numbers
+  come from `scopeScores`, the same figures as that region's score, and All
+  uses the check's expected set. The phone summary chip matches. A region
+  with none of its observers in the check shows no count. Before a result the
+  chips keep the live count.
+- The Heard / Not heard row counts the check too once it has a result (app
+  page and share page): All 85, Heard 66, Not heard 19 for MHC-417EE0, which
+  read All 93, Not heard 27 (the 27 included 8 observers that were not in the
+  check). Not heard now lists only the check's misses, on the list and on the
+  map; observers that were not in the check are still listed under All, after
+  the "Not scored" note, and extra-reach receipts under Heard after theirs.
+  A region chip narrows both rows the same way (Bay Area 30 / 24 / 6). Before
+  a result the row counts the listed observers as before.
+- Regions Reached counts observers placed by uplink code at region level.
+  Each listed code names one place, so an observer that heard the message
+  but publishes no position now reaches its top-level region (MHC-417EE0:
+  Reno area's only heard observer has no position, so it read 5 / 6). Below
+  region level, such as a region's own Regions Reached over its sub-regions,
+  only observers with coordinates count, as before. The map is unchanged.
+
+- Feed connection logging. A dropped MQTT feed connection used to leave no
+  log line: `close` and `reconnect` only flipped the connected flag, and
+  mqtt.js swallows stream errors that have no code (the drop that lost
+  MHC-71B42B on the test instance, 2026-12-09 14:11 UTC). New
+  `lib/mqtt-state-log.js` writes, each with an ISO UTC timestamp:
+  - `closed <broker> after <up> up, last message <age> before, reason: <reason
+    | no reason given>` on the first close after being connected;
+  - a warn line `<n> check(s) open while the feed is down` when a check was
+    still listening;
+  - `still down after <d>, <n> attempts[, last error: …]` every 5 minutes, not
+    one line per 5 s retry;
+  - `reconnected <broker> after <d> down, <n> attempts`, after the existing
+    `connected` line;
+  - `closed by the app` at shutdown, which is not counted as a drop.
+  Logging only: reconnect period, timeouts, keepalive, client id, topics,
+  subscribe and ingest are unchanged. 10 unit tests in
+  `test/mqtt-state-logging.test.js`.
+
+- Share page follows the app page's order. On phones (720px and below) Run
+  Your Own Check now sits under the title, the header sentence is hidden, and
+  Light and Bay Area Mesh move to the footer, as on the app page.
+- The "Retained Session / Shared Control" card and its large code box are
+  replaced by one line: "Result for MHC-XXXXXX · Link until …". The "This is a
+  saved result" sentence is gone; it still shows "That shared result is no
+  longer available." when a link has run out.
+- Share moved below the map in its own panel and relabelled "Share this
+  result".
+- Share page: the Status item is now "Sent", the time the result was sent
+  (e.g. "Dec 7, 4:53 AM"). Status describes the code, which is accepted for
+  10 minutes, while a shared link lasts a week, so it nearly always read
+  EXPIRED beside a good result. The app page keeps Status.
+- Pages no longer get stuck on "Waiting" after switching apps (app page and
+  share page). Copying the code and switching to the MeshCore app to paste it
+  backgrounds the tab; a phone can freeze a request in flight, and because a
+  refresh waited for the one before it, the page could show "Waiting" for
+  minutes after the server had the result (MHC-D9A97A: all 40 observers in
+  within 25 s, page waiting nearly 5 minutes). Now:
+  - every API request has a deadline (12 s; 20 s for making a code);
+  - returning to the tab cancels a refresh still pending and starts a fresh
+    one, and after more than 2 s away replaces the WebSocket; coming back
+    online does the same;
+  - a WebSocket heartbeat: after 15 s with no frame the page sends `ping`, the
+    server answers `pong`, and after 30 s of silence the socket is replaced.
+    The server's WebSocket handler gains the one-line `ping` reply.
+- Share page: a result whose code has expired is final, so the page loads it
+  once and stops (no 5 s poll, no WebSocket). It used to download the whole
+  session (about 150 KB for a busy check) every 5 s and after every socket
+  snapshot, up to once a second, for as long as the tab stayed open. A result
+  still inside its code's life keeps updating, and a result that is gone stops
+  too.
+- App page: previous checks whose code has expired are no longer downloaded
+  again. Each tab tracks up to 8 checks and refetched all of them every 5 s
+  and after every socket snapshot; an expired check cannot change on the
+  server, so its copy is kept (still listed under Previous checks) and only
+  live and exhausted checks refresh (an exhausted code still collects late
+  receipts of its last send until it expires). Once a check's result
+  retention passes (7 days) it is dropped locally without asking the server.
+  The share page uses the same rule for its shared result.
+- Both pages: the `/api/bootstrap` poll runs once a minute instead of every
+  5 s while the WebSocket is open and has sent a frame in the last 15 s. The
+  bootstrap is the socket's own snapshot plus the Turnstile flag (about 87 KB
+  on production), and the server broadcasts it at least every 10 s, so the
+  5 s poll was downloading it again. The minute poll stays as a safety net and
+  still notices a lapsed Turnstile verification. A closed, connecting or quiet
+  socket gets the 5 s poll back at once; returning to the tab still refreshes
+  immediately.
+- Run Your Own Check has an icon (radio arcs, matching the logo), like the
+  app's other main buttons. The share page's header button column is 204px
+  instead of 172px so the wider button fits.
+
 - `ws` 8.21.3 to 8.23.1, fixing a high-severity memory-exhaustion DoS via
   unbounded automatic pong responses (GHSA-37g9-w4hg-h9qr). `mqtt` 5.16.1 to
   5.17.0 for secure-transport and malformed-packet handling fixes. No other

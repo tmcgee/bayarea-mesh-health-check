@@ -179,7 +179,7 @@ test('share page loads with the additional-info toggle collapsed and the copy bu
   const copyButton = page.locator('#copy-session-code');
   await expect(copyButton).toBeAttached();
   await expect(copyButton).toBeHidden();
-  await expect(page.getByRole('button', { name: 'Share' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Share this result' })).toBeVisible();
 });
 
 test('share page renders a heard session inside the collapsed section', async ({ page }) => {
@@ -232,7 +232,7 @@ test('share page shows no code countdown and never marks the shared code dead', 
   await expect(page.locator('#session-code')).not.toHaveClass(/is-expiring/);
   await expect(page.locator('#session-instructions')).not.toContainText('no longer accepted');
   // The share page has its own label and the dashboard's states never touch it.
-  await expect(page.locator('#session-code-label')).toHaveText('Shared Code');
+  await expect(page.locator('#session-code-label')).toHaveText('Result for');
   // Nor does the dead-code headline correction reach a saved result.
   await expect(page.locator('#health-label')).not.toHaveText('No result');
 });
@@ -240,6 +240,159 @@ test('share page shows no code countdown and never marks the shared code dead', 
 // A shared result is a permanent record and its copy controls are about the
 // link, not about sending anything. The dashboard's dead-code rule must not
 // reach across and switch them off.
+// The share page follows the app page's order: the main action leads, the
+// result is introduced in one line, and Share comes after the map.
+test('share page leads with Run Your Own Check and puts Share after the map at 390px', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const session = waitingSession();
+  session.shareUrl = 'https://healthcheck.example.test/share/share-session';
+  await mockShareRoutes(page, { session });
+  await page.goto('/share/share-session');
+  await expect(page.locator('#session-code')).toHaveText('MHC-7F98BB', { timeout: 10000 });
+
+  const ownCheck = page.locator('#start-own-check-link');
+  await expect(page.locator('.dock-brand #share-primary-actions #start-own-check-link')).toBeVisible();
+  // It carries an icon like the app's main buttons (a CSS mask on ::before).
+  const ownCheckIcon = await ownCheck.evaluate((el) => {
+    const before = getComputedStyle(el, '::before');
+    return { width: before.width, mask: before.maskImage || before.webkitMaskImage };
+  });
+  expect(ownCheckIcon.width).toBe('16px');
+  expect(ownCheckIcon.mask).toContain('data:image/svg+xml');
+  await expect(page.locator('.dock-lede')).toBeHidden();
+  // Light and Bay Area Mesh go to the footer, as on the app page (the mock
+  // bootstrap configures no external link, so that one is only attached).
+  await expect(page.locator('.site-footer #ui-theme-toggle')).toBeVisible();
+  await expect(page.locator('.site-footer #external-link')).toBeAttached();
+
+  // Exact match: the loading splash has a "Retained session" badge of its own.
+  await expect(page.getByText('Shared Control', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Retained Session', { exact: true })).toHaveCount(0);
+  await expect(page.locator('#share-result-line')).toContainText('Result for');
+  await expect(page.locator('#session-share-note')).toContainText('Link until');
+  await expect(page.locator('#session-instructions')).toBeHidden();
+
+  const share = page.getByRole('button', { name: 'Share this result' });
+  await expect(share).toBeVisible();
+  const mapTop = await page.locator('#coverage-map').evaluate((el) => el.getBoundingClientRect().top);
+  const shareTop = await share.evaluate((el) => el.getBoundingClientRect().top);
+  expect(shareTop).toBeGreaterThan(mapTop);
+
+  // Widening puts the header back as it was.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(page.locator('.dock-brand .control-utility-actions #start-own-check-link')).toBeVisible();
+  await expect(page.locator('#share-primary-actions')).toBeHidden();
+  await expect(page.locator('.dock-brand #ui-theme-toggle')).toBeVisible();
+  await expect(ownCheck).toBeVisible();
+  // The icon widens it past the app header's 172px column; nothing is cut off.
+  const fits = await ownCheck.evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
+  expect(fits).toBe(true);
+});
+
+test('share page drops the result line and says so when the shared result is gone', async ({ page }) => {
+  await mockShareRoutes(page, { session: waitingSession() });
+  await page.route('**/api/sessions/share-session', (route) => route.fulfill({
+    status: 404,
+    contentType: 'application/json',
+    body: JSON.stringify({ error: 'Session not found' }),
+  }));
+  await page.goto('/share/share-session');
+
+  await expect(page.locator('#session-instructions')).toHaveText('That shared result is no longer available.', { timeout: 10000 });
+  await expect(page.locator('#share-result-line')).toBeHidden();
+});
+
+// The app's Status describes the code, which lives minutes; a shared link
+// lasts a week, so it would nearly always read EXPIRED. The share page shows
+// when the result was sent instead.
+test('share page shows when the result was sent, not the code status', async ({ page }) => {
+  const sent = heardSession();
+  sent.status = 'expired';
+  sent.expiresAt = Date.now() - 86400000;
+  sent.matchedAt = new Date(2026, 11, 7, 4, 53).getTime();
+  await mockShareRoutes(page, { session: sent });
+  await page.goto('/share/share-session');
+
+  await expect(page.locator('#health-label')).toHaveText('FAIR', { timeout: 10000 });
+  const card = page.locator('.metric-card', { has: page.locator('#session-status') });
+  await expect(card.locator('.metric-label')).toHaveText('Sent');
+  const expected = await page.evaluate((t) => new Date(t).toLocaleString([], {
+    month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+  }), sent.matchedAt);
+  await expect(page.locator('#session-status')).toHaveText(expected);
+  await expect(page.locator('#session-status')).not.toHaveText(/expired/i);
+});
+
+test('share page shows -- for Sent when nothing was ever sent', async ({ page }) => {
+  await mockShareRoutes(page, { session: waitingSession() });
+  await page.goto('/share/share-session');
+  await expect(page.locator('#session-code')).toHaveText('MHC-7F98BB', { timeout: 10000 });
+  await expect(page.locator('#session-status')).toHaveText('--');
+});
+
+// A shared result whose code has expired is final; the page loads it once and
+// stops refreshing (no 5 s poll, no socket). One still live keeps updating.
+async function countShareRequests(page) {
+  const counts = { bootstrap: 0, session: 0 };
+  page.on('request', (request) => {
+    const url = request.url();
+    if (url.endsWith('/api/bootstrap')) counts.bootstrap += 1;
+    if (url.includes('/api/sessions/share-session')) counts.session += 1;
+  });
+  await page.addInitScript(() => {
+    window.__sockets = [];
+    window.WebSocket = class {
+      constructor() { this.closed = false; window.__sockets.push(this); }
+      addEventListener() {}
+      close() { this.closed = true; }
+    };
+  });
+  return counts;
+}
+
+test('share page loads a finished result once and stops refreshing', async ({ page }) => {
+  const done = heardSession();
+  done.status = 'expired';
+  done.expiresAt = Date.now() - 86400000;
+  await mockShareRoutes(page, { session: done });
+  const counts = await countShareRequests(page);
+  await page.goto('/share/share-session');
+  await expect(page.locator('#health-label')).toHaveText('FAIR', { timeout: 10000 });
+  const before = { ...counts };
+  await page.waitForTimeout(6500);
+  expect(counts).toEqual(before);
+  const open = await page.evaluate(() => window.__sockets.filter((s) => !s.closed).length);
+  expect(open).toBe(0);
+});
+
+test('share page keeps refreshing a result whose code is still live', async ({ page }) => {
+  const live = heardSession();
+  live.status = 'active';
+  await mockShareRoutes(page, { session: live });
+  const counts = await countShareRequests(page);
+  await page.goto('/share/share-session');
+  await expect(page.locator('#health-label')).toHaveText('FAIR', { timeout: 10000 });
+  const before = counts.session;
+  await expect.poll(() => counts.session, { timeout: 8000 }).toBeGreaterThan(before);
+  const open = await page.evaluate(() => window.__sockets.filter((s) => !s.closed).length);
+  expect(open).toBe(1);
+});
+
+test('share page stops refreshing once the shared result is gone', async ({ page }) => {
+  await mockShareRoutes(page, { session: waitingSession() });
+  await page.route('**/api/sessions/share-session', (route) => route.fulfill({
+    status: 404,
+    contentType: 'application/json',
+    body: JSON.stringify({ error: 'Session not found' }),
+  }));
+  const counts = await countShareRequests(page);
+  await page.goto('/share/share-session');
+  await expect(page.locator('#session-instructions')).toHaveText('That shared result is no longer available.', { timeout: 10000 });
+  const before = { ...counts };
+  await page.waitForTimeout(6500);
+  expect(counts).toEqual(before);
+});
+
 test('share page keeps its copy controls usable for a long-dead shared code', async ({ page }) => {
   const expired = waitingSession();
   expired.expiresAt = Date.now() - 86400000;

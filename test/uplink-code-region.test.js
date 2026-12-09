@@ -301,25 +301,31 @@ test('inferred observers are in the default scoring target', async () => {
   });
 });
 
-test('an inferred observer earns no Regions Reached credit', async () => {
+// Region level only (2026-12-09): each listed uplink code names one place, so an
+// inferred observer counts toward Regions Reached for its top-level region. It
+// still earns nothing below that level, where an uplink code is too coarse.
+test('an inferred observer counts toward Regions Reached at region level only', async () => {
   await withServer(async (payload, ctx) => {
     const created = await ctx.post('/api/sessions', {
       expectedObserverKeys: [OBSERVER_KEYS.inferred],
       allowlistEnabled: true,
     });
-    // The server accepted it as a target at all, which is the first half of the
-    // contract: a coordinate-less observer is scoring-eligible.
+    // The server accepted it as a target at all: a coordinate-less observer is
+    // scoring-eligible.
     assert.deepEqual(
       created.expectedObservers.map((observer) => observer.key),
       [OBSERVER_KEYS.inferred],
     );
 
     const session = await (await fetch(`${ctx.baseUrl}/api/sessions/${created.id}`)).json();
-    // Second half: its place came from an uplink code, so scopeRegionCoverage()
-    // ignores it and the denominator is zero rather than one. We do not claim
-    // reach into a region we never confirmed a position in.
-    assert.equal(session.regionCoverage.total, 0);
+    // Its uplink code places it in North, so North is in the denominator. Nothing
+    // has been heard yet, so it is not reached.
+    assert.equal(session.regionCoverage.total, 1);
     assert.equal(session.regionCoverage.reached, 0);
+    assert.deepEqual(session.regionCoverage.places.map((place) => place.code), ['north']);
+    assert.equal(session.regionCoverage.places[0].observerCount, 1);
+    // One level down (North's own Regions Reached, over Alpha) it earns nothing.
+    assert.deepEqual(session.scopeScores.north.regionCoverage, { reached: 0, total: 0, places: [] });
   });
 });
 

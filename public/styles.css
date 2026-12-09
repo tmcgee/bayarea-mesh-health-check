@@ -3732,8 +3732,16 @@ body[data-ui-theme="light"] .additional-info[open] > .additional-info__summary {
     grid-template-columns: 1fr;
   }
 
-  body[data-page-mode="app"] .hero-stage__lead .dock-lede {
+  /* Both pages drop the header sentence on a phone (share page since 1.4.1). */
+  .hero-stage__lead .dock-lede {
     display: none;
+  }
+
+  /* Share page: Run Your Own Check, moved here by app.js, leads under the title. */
+  .hero-stage__lead .dock-brand > .share-primary-actions {
+    grid-area: 3 / 1 / auto / -1;
+    display: flex;
+    margin-top: 14px;
   }
 
   .site-footer .control-utility-actions--footer {
@@ -3812,6 +3820,7 @@ body[data-ui-theme="light"] .back-to-top {
   --icon-sun: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='4'/%3E%3Cpath d='M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4'/%3E%3C/svg%3E");
   --icon-moon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z'/%3E%3C/svg%3E");
   --icon-external: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 4h6v6'/%3E%3Cpath d='M20 4l-9 9'/%3E%3Cpath d='M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5'/%3E%3C/svg%3E");
+  --icon-broadcast: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='1.6' fill='black'/%3E%3Cpath d='M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7'/%3E%3Cpath d='M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8'/%3E%3C/svg%3E");
   --icon-download: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4v11'/%3E%3Cpath d='M7 10l5 5 5-5'/%3E%3Cpath d='M5 20h14'/%3E%3C/svg%3E");
 }
 
@@ -3861,6 +3870,7 @@ body[data-ui-theme="light"] .back-to-top {
 #new-session-button::before,
 #copy-session-code::before,
 #share-session::before,
+#start-own-check-link::before,
 #ui-theme-toggle::before,
 #install-app-button::before,
 #external-link::after {
@@ -3889,6 +3899,13 @@ body[data-ui-theme="light"] .back-to-top {
 #new-session-button { --icon: var(--icon-refresh); }
 #copy-session-code { --icon: var(--icon-copy); }
 #share-session { --icon: var(--icon-share); }
+/* Share page: the radio arcs echo the logo and say "send a test". */
+#start-own-check-link { --icon: var(--icon-broadcast); }
+/* Its icon makes Run Your Own Check about 195px wide, past the header
+   column's 172px cap, so the share page's column is a little wider. */
+body[data-page-mode="share"] .dock-brand .control-utility-actions {
+  max-width: 204px;
+}
 #copy-session-code.is-flashed,
 #share-session.is-flashed { --icon: var(--icon-check); }
 #ui-theme-toggle { --icon: var(--icon-sun); }
@@ -3918,5 +3935,52 @@ body[data-ui-theme="light"] #ui-theme-toggle { --icon: var(--icon-moon); }
 @media (max-width: 720px) {
   .session-code {
     padding: 11px 14px;
+  }
+}
+
+/* ---------- Share page result line (1.4.1) ----------
+   Replaces the "Retained Session / Shared Control" card: one line naming the
+   code and how long the link lasts, then the result itself. */
+.share-result-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin: 0;
+  color: var(--muted, #9fb0c8);
+  font-size: 0.9375rem;
+  line-height: 1.4;
+}
+
+.share-result-line[hidden],
+.share-primary-actions[hidden] {
+  display: none;
+}
+
+.share-result-line__code {
+  color: var(--text, #e6eefb);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.share-hero-card .marquee-layout {
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: 14px;
+}
+
+.share-hero-card .health-pocket {
+  padding: 0;
+  border: 0;
+}
+
+@media (max-width: 720px) {
+  /* Two short lines on a phone instead of a wrap that strands the dot. */
+  .share-result-line__sep {
+    display: none;
+  }
+
+  .share-result-line__note {
+    flex-basis: 100%;
   }
 }

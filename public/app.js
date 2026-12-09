@@ -120,7 +120,19 @@ const state = {
   sessions: new Map(),
   socket: null,
   socketRetryTimer: 0,
+  socketStarted: false,
+  socketHeartbeatTimer: 0,
+  socketLastMessageAt: 0,
   refreshInFlight: false,
+  refreshController: null,
+  refreshPromise: null,
+  // When /api/bootstrap last answered; the poll slows to once a minute while
+  // the socket is delivering the same snapshot.
+  lastBootstrapAt: 0,
+  hiddenAt: 0,
+  // Share page only: set once the shared result can no longer change (its code
+  // expired, or the result is gone). Polling, the socket and its heartbeat stop.
+  liveUpdatesStopped: false,
   map: {
     instance: null,
     layer: null,
@@ -583,13 +595,35 @@ function removeTrackedSession(sessionId) {
   }
 }
 
+// Every API request has a deadline. Without one, a request a phone browser
+// froze mid-flight (the tab was backgrounded to paste the code into the
+// MeshCore app) can stay pending for minutes, and because a refresh waits for
+// the one before it, the page sat on "Waiting" long after the server had the
+// result. The timer is not cleared when headers arrive: it also covers reading
+// the body, and aborting a finished request does nothing. `signal` lets a
+// caller cancel early (the refresh restarted on returning to the tab).
+const REQUEST_TIMEOUT_MS = 12000;
+
 async function apiFetch(url, options = {}) {
+  const { timeoutMs = REQUEST_TIMEOUT_MS, signal, ...rest } = options;
+  const controller = new AbortController();
+  if (timeoutMs > 0) {
+    window.setTimeout(() => controller.abort(), timeoutMs);
+  }
+  if (signal) {
+    if (signal.aborted) {
+      controller.abort();
+    } else {
+      signal.addEventListener('abort', () => controller.abort(), { once: true });
+    }
+  }
   return fetch(url, {
     credentials: 'same-origin',
-    ...options,
+    ...rest,
     headers: {
-      ...(options.headers || {}),
+      ...(rest.headers || {}),
     },
+    signal: controller.signal,
   });
 }
 
@@ -601,6 +635,18 @@ function formatTime(timestamp) {
     hour: 'numeric',
     minute: '2-digit',
     second: '2-digit',
+  });
+}
+
+// "Dec 7, 4:53 AM": short enough for a half-width card on a 360px phone. The
+// year is left off; a shared link lasts a week, and the link line above
+// carries the full date.
+function formatSentTime(timestamp) {
+  return new Date(timestamp).toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
   });
 }
 
@@ -1192,6 +1238,9 @@ async function createSession() {
   try {
     const response = await apiFetch('/api/sessions', {
       method: 'POST',
+      // Longer than a refresh: giving up early could leave a code made on the
+      // server that the page never shows.
+      timeoutMs: 20000,
       headers: { 'content-type': 'application/json' },
       // No expectedObserverKeys: the server picks the active set. The API still
       // accepts an explicit allowlist for scripted probes, but the UI never
@@ -1461,6 +1510,38 @@ function regionSeenTallies(session) {
   return { byPlace, allTally };
 }
 
+// Once a check has a result, each chip shows heard / in this check rather than
+// how many observers are live now. The live count moves during a check and
+// includes observers that were not in its set, so "All regions 93" beside a
+// 66/85 result read as a score (MHC-417EE0). Per place the numbers come from
+// the server's scopeScores, the same figures the score card reads, so a chip
+// and the score for that region always agree; All uses the check's expected
+// set. Returns null before a result, when chips keep the live count.
+// True once a message has landed for this check and it has a scoring set.
+function sessionHasCheckResult(session) {
+  const healthMeasured = session && (session.healthMeasured != null
+    ? Boolean(session.healthMeasured)
+    : !isHealthPending(session.healthLabel));
+  const expected = Array.isArray(session?.expectedObservers) ? session.expectedObservers : [];
+  return Boolean(healthMeasured && expected.length > 0);
+}
+
+function regionCheckTally(session, byPlace, code) {
+  if (!sessionHasCheckResult(session)) return null;
+  const expected = session.expectedObservers;
+  if (!code) {
+    return { seen: expected.filter((observer) => observer.seen).length, total: expected.length };
+  }
+  const score = session?.scopeScores && typeof session.scopeScores === 'object'
+    ? session.scopeScores[code]
+    : null;
+  if (score && Number.isFinite(Number(score.expectedCount))) {
+    return { seen: Number(score.observedCount) || 0, total: Number(score.expectedCount) || 0 };
+  }
+  const tally = byPlace.get(code);
+  return tally ? { seen: tally.seen, total: tally.total } : { seen: 0, total: 0 };
+}
+
 function regionStatusFromTally(tally) {
   if (!tally || tally.total === 0) return 'unknown';
   if (tally.seen === 0) return 'none';
@@ -1503,12 +1584,13 @@ function renderRegionFilter(session = currentSession()) {
     count: node.count,
     inferredCount: node.inferredCount || 0,
     status: regionStatusFromTally(byPlace.get(node.code)),
+    checkTally: regionCheckTally(session, byPlace, node.code),
     code: node.code,
     onClick: () => select(node.code, hasChildren(node)),
   });
 
   ui.regionFilter.classList.toggle('is-open', state.regionFilterOpen);
-  ui.regionFilter.appendChild(regionSummaryButton(byPlace, allTally, topLevel, nodes));
+  ui.regionFilter.appendChild(regionSummaryButton(byPlace, allTally, topLevel, nodes, session));
   const tree = document.createElement('div');
   tree.className = 'region-filter__tree';
   tree.id = 'region-filter-tree';
@@ -1523,6 +1605,7 @@ function renderRegionFilter(session = currentSession()) {
     count: topLevel.reduce((sum, node) => sum + (node.count || 0), 0),
     inferredCount: topLevel.reduce((sum, node) => sum + (node.inferredCount || 0), 0),
     status: regionStatusFromTally(allTally),
+    checkTally: regionCheckTally(session, byPlace, null),
     onClick: () => select(null),
   }));
   topLevel.forEach((node) => topRow.appendChild(placeButton(node, 'region-btn--group')));
@@ -1544,6 +1627,7 @@ function renderRegionFilter(session = currentSession()) {
       count: node.count,
       inferredCount: node.inferredCount || 0,
       status: regionStatusFromTally(byPlace.get(node.code)),
+      checkTally: regionCheckTally(session, byPlace, node.code),
       onClick: () => select(node.code),
     }));
     children.forEach((child) => row.appendChild(placeButton(child, 'region-btn--child')));
@@ -1554,7 +1638,7 @@ function renderRegionFilter(session = currentSession()) {
 
 // The phone-width stand-in for the whole tree: the current pick, its count and
 // status, and a caret. Hidden by CSS above 720px.
-function regionSummaryButton(byPlace, allTally, topLevel, nodes) {
+function regionSummaryButton(byPlace, allTally, topLevel, nodes, session = currentSession()) {
   const node = regionNode(state.selectedPlace);
   const allLabel = nodes.some((entry) => entry.parent) || topLevel.length > 1 ? 'All regions' : 'All';
   const btn = createRegionButton({
@@ -1564,6 +1648,7 @@ function regionSummaryButton(byPlace, allTally, topLevel, nodes) {
     count: node ? node.count : topLevel.reduce((sum, entry) => sum + (entry.count || 0), 0),
     inferredCount: node ? (node.inferredCount || 0) : topLevel.reduce((sum, entry) => sum + (entry.inferredCount || 0), 0),
     status: regionStatusFromTally(node ? byPlace.get(node.code) : allTally),
+    checkTally: regionCheckTally(session, byPlace, node ? node.code : null),
     onClick: () => {
       state.regionFilterOpen = !state.regionFilterOpen;
       renderRegionFilter();
@@ -1584,6 +1669,7 @@ function regionSummaryButton(byPlace, allTally, topLevel, nodes) {
 
 function createRegionButton({
   className, active, label, count, inferredCount = 0, status = 'unknown', code = '', onClick,
+  checkTally = null,
 }) {
   const btn = document.createElement('button');
   btn.type = 'button';
@@ -1613,12 +1699,22 @@ function createRegionButton({
   // The mapped/uplink-inferred split is an implementation detail (whether an
   // observer has coordinates), not something meaningful to a region count, so
   // both fold into one total. The title still discloses the split on hover.
-  if (total > 0) {
+  if (checkTally) {
+    // A check result: heard / observers of this region in the check's set. A
+    // region with none in the set shows no count (its dot reads "no results").
+    if (checkTally.total > 0) {
+      const countEl = document.createElement('span');
+      countEl.className = 'region-btn__count region-btn__count--check';
+      countEl.textContent = `${checkTally.seen}/${checkTally.total}`;
+      countEl.title = `${checkTally.seen} of the ${checkTally.total} observer${checkTally.total === 1 ? '' : 's'} in this check heard it.`;
+      btn.appendChild(countEl);
+    }
+  } else if (total > 0) {
     const countEl = document.createElement('span');
     countEl.className = 'region-btn__count';
     countEl.textContent = String(total);
     if (inferredCount > 0) {
-      countEl.title = `${total} observer${total === 1 ? '' : 's'} total: ${count} mapped by coordinates, ${inferredCount} grouped by uplink code only (no map marker, no Regions Reached credit, but scored the same).`;
+      countEl.title = `${total} observer${total === 1 ? '' : 's'} total: ${count} mapped by coordinates, ${inferredCount} grouped by uplink code only (no map marker; scored the same, and counted in Regions Reached at region level only).`;
     }
     btn.appendChild(countEl);
   }
@@ -3074,10 +3170,16 @@ function mapHeardFilter(session) {
     .filter((observer) => ['heard', 'extra'].includes(observerHeardState(observer, targeted, seenByKey, extraHeard)))
     .map((observer) => observer.key));
   const heardInRegion = observersMatchingRegionFilter(all).filter((observer) => heardKeys.has(observer.key)).length;
+  // Same rule as the list: with a result, Not heard is the check's misses only.
+  const hasResult = sessionHasCheckResult(session);
   return {
     mode,
     heardInRegion,
-    matches: (observer) => (mode === 'heard') === heardKeys.has(observer.key),
+    matches: (observer) => {
+      if (mode === 'heard') return heardKeys.has(observer.key);
+      if (hasResult) return observerHeardState(observer, targeted, seenByKey, extraHeard) === 'unheard';
+      return !heardKeys.has(observer.key);
+    },
   };
 }
 
@@ -3738,9 +3840,19 @@ function renderReceipts(session) {
   // Visibility only, and now tested against the roster record itself rather than
   // a directory entry that may be missing.
   const inRegion = observersMatchingRegionFilter(all);
-  // The filter counts are about what the list shows, so extra reach is heard.
-  const heardCount = inRegion.filter(wasHeard).length;
-  renderReceiptHeardFilter(heardCount, inRegion.length - heardCount);
+  // Once the check has a result, All / Heard / Not heard count the check's
+  // scoring set only, so they read 85 / 66 / 19 beside a 66/85 score and match
+  // the region chips. They used to count every listed observer, and Not heard
+  // included observers that were not in the check (MHC-417EE0: All 93, Not
+  // heard 27). Extra-reach and not-scored cards are still listed, under their
+  // own notes. Before a result the counts cover the listed roster as before,
+  // with extra reach counted as heard.
+  const hasResult = sessionHasCheckResult(session);
+  const counted = hasResult ? inRegion.filter((observer) => targeted.has(observer.key)) : inRegion;
+  const heardCount = hasResult
+    ? counted.filter((observer) => heardStateOf(observer) === 'heard').length
+    : counted.filter(wasHeard).length;
+  renderReceiptHeardFilter(heardCount, counted.length - heardCount);
 
   const groupRank = { heard: 0, extra: 1, unheard: 2, unscored: 3 };
   const rows = inRegion
@@ -3749,7 +3861,9 @@ function renderReceipts(session) {
         return wasHeard(observer);
       }
       if (state.receiptHeardFilter === 'unheard') {
-        return !wasHeard(observer);
+        // With a result, Not heard is the check's own misses: an observer that
+        // was not in the check was never asked to hear it.
+        return hasResult ? heardStateOf(observer) === 'unheard' : !wasHeard(observer);
       }
       return true;
     })
@@ -3793,7 +3907,7 @@ function renderReceipts(session) {
     const note = document.createElement('p');
     note.className = 'small-note receipts-filter-note';
     note.textContent = `Showing ${rows.length} of ${all.length} observers. `
-      + `${heardCount} of ${inRegion.length} heard${scope ? ` in ${scope}` : ''}.`;
+      + `${heardCount} of ${counted.length} heard${scope ? ` in ${scope}` : ''}.`;
     list.appendChild(note);
   }
 
@@ -4330,6 +4444,12 @@ function render() {
     ui.sessionInstructions.textContent = state.sharedSessionMissing
       ? 'That shared result is no longer available.'
       : 'Create a session to start listening.';
+    if (isSharePage()) {
+      // Hidden while a result is shown; it is the only message once it is gone,
+      // and the one-line "Result for ..." summary has nothing to say.
+      ui.sessionInstructions.hidden = false;
+      document.querySelector('#share-result-line')?.toggleAttribute('hidden', true);
+    }
     ui.sessionShareNote.textContent = state.sharedSessionMissing
       ? 'Shared results are removed after their retention window.'
       : retentionNote();
@@ -4382,13 +4502,27 @@ function render() {
       : session.instructions,
     session.code,
   );
-  ui.sessionShareNote.textContent = `Share link available until ${formatDateTime(session.resultExpiresAt)}.`;
+  if (isSharePage()) {
+    // One line on the share page: "Result for MHC-XXXXXX · Link until ...".
+    // The "This is a saved result" sentence repeated it, so it stays hidden.
+    ui.sessionInstructions.hidden = true;
+    document.querySelector('#share-result-line')?.toggleAttribute('hidden', false);
+    ui.sessionShareNote.textContent = `Link until ${formatDateTime(session.resultExpiresAt)}`;
+  } else {
+    ui.sessionShareNote.textContent = `Share link available until ${formatDateTime(session.resultExpiresAt)}.`;
+  }
   // A status only means something once the code has been used. Before that,
   // EXPIRED is the leftover of an earlier visit and reads as a fault report, and
   // WAITING just repeats the headline above it. Both render as the same '--' the
   // other unfilled fields use. A code that DID run keeps its real status.
   const sessionRan = Boolean(session.matchedAt) || Number(session.useCount) > 0;
-  ui.sessionStatus.textContent = sessionRan ? session.status.toUpperCase() : '--';
+  if (isSharePage()) {
+    // Share page: "Sent", the time the result's send was first heard. Each new
+    // send resets the receipts, so matchedAt belongs to the result shown.
+    ui.sessionStatus.textContent = session.matchedAt ? formatSentTime(session.matchedAt) : '--';
+  } else {
+    ui.sessionStatus.textContent = sessionRan ? session.status.toUpperCase() : '--';
+  }
   setSessionHash(session.messageHash);
   const healthMeasured = isHealthMeasured(session);
   const score = scoreForSelectedScope(session);
@@ -4461,7 +4595,23 @@ function applySnapshot(snapshot) {
   render();
 }
 
-async function refreshTrackedSessions() {
+// A check whose code has expired can no longer change: the server unlinks its
+// message hashes and ignores any later receipt. Its copy is kept and not
+// downloaded again (one result is ~150 KB, and up to eight are tracked, every
+// 5 s and after each snapshot). Exhausted checks are still refreshed: late
+// receipts of the last send keep arriving until the code expires. Once the
+// server's retention deadline passes the result is gone there too, so the
+// copy is dropped here as if the server had answered 404.
+function trackedSessionIsFinal(sessionId) {
+  return state.sessions.get(sessionId)?.status === 'expired';
+}
+
+function trackedSessionIsGone(sessionId) {
+  const deadline = Number(state.sessions.get(sessionId)?.resultExpiresAt);
+  return Number.isFinite(deadline) && deadline > 0 && serverNow() >= deadline;
+}
+
+async function refreshTrackedSessions({ signal } = {}) {
   const ids = dedupe([
     ...state.trackedSessionIds,
     state.sharedSessionId,
@@ -4470,8 +4620,12 @@ async function refreshTrackedSessions() {
     return;
   }
 
-  const results = await Promise.all(ids.map(async (sessionId) => {
-    const response = await apiFetch(`/api/sessions/${sessionId}`);
+  const gone = ids.filter((sessionId) => trackedSessionIsGone(sessionId));
+  const toFetch = ids.filter((sessionId) =>
+    !gone.includes(sessionId) && !trackedSessionIsFinal(sessionId));
+
+  const fetched = await Promise.all(toFetch.map(async (sessionId) => {
+    const response = await apiFetch(`/api/sessions/${sessionId}`, { signal });
     if (response.status === 404) {
       return { sessionId, missing: true };
     }
@@ -4486,6 +4640,10 @@ async function refreshTrackedSessions() {
       session: await response.json(),
     };
   }));
+  const results = [
+    ...gone.map((sessionId) => ({ sessionId, missing: true })),
+    ...fetched,
+  ];
 
   for (const result of results) {
     if (result.turnstileRequired) {
@@ -4510,28 +4668,91 @@ async function refreshTrackedSessions() {
   }
 }
 
-async function refreshFromServer() {
-  if (state.refreshInFlight) {
+// One refresh at a time. `restart` (returning to the tab) cancels one still in
+// flight and starts again rather than waiting behind it: that pending request
+// is the one most likely to have been frozen while the tab was hidden.
+async function refreshFromServer({ restart = false } = {}) {
+  if (state.liveUpdatesStopped) {
     return;
   }
+  if (state.refreshInFlight) {
+    if (!restart) {
+      return;
+    }
+    state.refreshController?.abort();
+    try {
+      await state.refreshPromise;
+    } catch {
+      // The cancelled refresh's error is expected and of no interest.
+    }
+    if (state.refreshInFlight || state.liveUpdatesStopped) {
+      return;
+    }
+  }
+  const controller = new AbortController();
   state.refreshInFlight = true;
-  try {
-    const response = await apiFetch('/api/bootstrap');
+  state.refreshController = controller;
+  const run = (async () => {
+    const response = await apiFetch('/api/bootstrap', { signal: controller.signal });
     const snapshot = await response.json();
     if (snapshot.turnstile?.enabled && !snapshot.turnstile.verified && !isSharedRoute()) {
       redirectToLanding();
       return;
     }
+    state.lastBootstrapAt = Date.now();
     applySnapshot(snapshot);
-    await refreshTrackedSessions();
+    await refreshTrackedSessions({ signal: controller.signal });
     render();
+    stopLiveUpdatesIfFinished();
+  })();
+  state.refreshPromise = run;
+  try {
+    await run;
   } finally {
-    state.refreshInFlight = false;
+    if (state.refreshController === controller) {
+      state.refreshInFlight = false;
+      state.refreshController = null;
+      state.refreshPromise = null;
+    }
+  }
+}
+
+// Share page: a result whose code has expired is final. The server stops
+// matching copies to it at expiry, so nothing on the page can change, yet the
+// 5 s poll and every socket snapshot (up to one a second) downloaded the whole
+// session again - about 150 KB each for a busy check - for as long as the tab
+// stayed open. Load it, then stop. A result still inside its code's life (or
+// used up but not yet expired, when late copies can still land) keeps
+// updating. Uses the server's status, not this device's clock.
+function sharedResultFinished() {
+  if (!isSharePage() || !state.sharedSessionId) {
+    return false;
+  }
+  if (state.sharedSessionMissing) {
+    return true;
+  }
+  return state.sessions.get(state.sharedSessionId)?.status === 'expired';
+}
+
+function stopLiveUpdatesIfFinished() {
+  if (state.liveUpdatesStopped || !sharedResultFinished()) {
+    return;
+  }
+  state.liveUpdatesStopped = true;
+  window.clearTimeout(state.socketRetryTimer);
+  state.socketRetryTimer = 0;
+  stopSocketHeartbeat();
+  const socket = state.socket;
+  state.socket = null;
+  try {
+    socket?.close();
+  } catch {
+    // Already closed.
   }
 }
 
 function scheduleSocketReconnect() {
-  if (state.socket || state.socketRetryTimer) {
+  if (state.socket || state.socketRetryTimer || state.liveUpdatesStopped) {
     return;
   }
   state.socketRetryTimer = window.setTimeout(() => {
@@ -4540,22 +4761,88 @@ function scheduleSocketReconnect() {
   }, 2000);
 }
 
+// A phone that suspends the tab can come back to a socket the network dropped
+// while it was away, which the browser still reports as open: no close event,
+// no reconnect, and no more live updates. The heartbeat finds it. Any frame
+// from the server counts as a sign of life (snapshots arrive up to once a
+// second while packets flow); after SOCKET_PING_AFTER_MS of quiet the page
+// sends "ping", the server answers "pong", and after SOCKET_DEAD_AFTER_MS of
+// quiet the socket is replaced.
+const SOCKET_HEARTBEAT_TICK_MS = 10000;
+const SOCKET_PING_AFTER_MS = 15000;
+const SOCKET_DEAD_AFTER_MS = 30000;
+
+function stopSocketHeartbeat() {
+  window.clearInterval(state.socketHeartbeatTimer);
+  state.socketHeartbeatTimer = 0;
+}
+
+function startSocketHeartbeat(socket) {
+  stopSocketHeartbeat();
+  state.socketLastMessageAt = Date.now();
+  state.socketHeartbeatTimer = window.setInterval(() => {
+    if (state.socket !== socket) {
+      stopSocketHeartbeat();
+      return;
+    }
+    const quietFor = Date.now() - state.socketLastMessageAt;
+    if (quietFor >= SOCKET_DEAD_AFTER_MS) {
+      restartSocket();
+    } else if (quietFor >= SOCKET_PING_AFTER_MS) {
+      try {
+        socket.send('ping');
+      } catch {
+        restartSocket();
+      }
+    }
+  }, SOCKET_HEARTBEAT_TICK_MS);
+}
+
+function restartSocket() {
+  if (state.liveUpdatesStopped) {
+    return;
+  }
+  const old = state.socket;
+  state.socket = null;
+  stopSocketHeartbeat();
+  window.clearTimeout(state.socketRetryTimer);
+  state.socketRetryTimer = 0;
+  try {
+    old?.close();
+  } catch {
+    // Already closed.
+  }
+  connectSocket();
+}
+
 function connectSocket() {
-  if (state.socket) {
+  if (state.socket || state.liveUpdatesStopped) {
     return;
   }
 
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const socket = new WebSocket(`${protocol}//${window.location.host}`);
   state.socket = socket;
+  state.socketStarted = true;
+
+  socket.addEventListener('open', () => {
+    if (state.socket === socket) {
+      startSocketHeartbeat(socket);
+    }
+  });
 
   socket.addEventListener('message', (event) => {
+    if (state.socket !== socket) {
+      return;
+    }
+    state.socketLastMessageAt = Date.now();
     try {
       const message = JSON.parse(event.data);
       if (message.type === 'snapshot') {
         applySnapshot(message.data);
         refreshTrackedSessions().then(() => {
           render();
+          stopLiveUpdatesIfFinished();
         }).catch(() => {
           // Same as the 5 s poll: keep what we have; the next snapshot or
           // poll refreshes the tracked checks again.
@@ -4567,7 +4854,13 @@ function connectSocket() {
   });
 
   socket.addEventListener('close', () => {
+    // A socket replaced by restartSocket closes late; it must not clear the
+    // new one or schedule a second reconnect.
+    if (state.socket !== socket) {
+      return;
+    }
     state.socket = null;
+    stopSocketHeartbeat();
     scheduleSocketReconnect();
   });
 }
@@ -4737,9 +5030,10 @@ window.addEventListener('keydown', (event) => {
 //  - Repeaters Found, Longest Packet, Message Packet and Matched Message
 //    (data-phone-detail) move from Current Health into "Message Details" in
 //    Show Additional Information, just above Previous checks. Both pages.
-//  - The header buttons (Light, Install, Bay Area Mesh) move to
-//    the footer. App page only: the share page's header holds "Run Your Own
-//    Check", which has to stay at the top.
+//  - The header buttons (Light, Install, Bay Area Mesh) move to the footer.
+//    Both pages. On the share page "Run Your Own Check" shares that group, so
+//    it first moves to its own slot in the header (#share-primary-actions)
+//    and stays at the top.
 const PHONE_LAYOUT_QUERY = '(max-width: 720px)';
 
 function setupPhoneLayout() {
@@ -4751,10 +5045,14 @@ function setupPhoneLayout() {
   const moreStats = document.querySelector('#more-results-stats');
   const cardHome = detailCards.map((card) => ({ card, next: card.nextElementSibling }));
 
-  const isApp = document.body.dataset.pageMode === 'app';
-  const actions = isApp ? document.querySelector('.dock-brand > .control-utility-actions') : null;
+  const actions = document.querySelector('.dock-brand > .control-utility-actions');
   const actionsHome = actions ? { parent: actions.parentElement, next: actions.nextElementSibling } : null;
   const footer = document.querySelector('.site-footer');
+  const ownCheck = document.querySelector('#start-own-check-link');
+  const ownCheckSlot = document.querySelector('#share-primary-actions');
+  const ownCheckHome = ownCheck && ownCheckSlot
+    ? { parent: ownCheck.parentElement, next: ownCheck.nextElementSibling }
+    : null;
 
   const apply = () => {
     const phone = media.matches;
@@ -4769,6 +5067,14 @@ function setupPhoneLayout() {
         });
       }
       moreSection.hidden = !phone;
+    }
+    if (ownCheckHome) {
+      if (phone) {
+        ownCheckSlot.append(ownCheck);
+      } else {
+        ownCheckHome.parent.insertBefore(ownCheck, ownCheckHome.next);
+      }
+      ownCheckSlot.hidden = !phone;
     }
     if (actions && actionsHome && footer) {
       if (phone) {
@@ -4786,13 +5092,40 @@ function setupPhoneLayout() {
 
 setupPhoneLayout();
 
+// /api/bootstrap is the socket's snapshot plus the Turnstile flag. While the
+// socket is open and has sent something recently (the server broadcasts at
+// least every 10 s), polling it every 5 s only downloads the same ~90 KB again,
+// so the poll drops to once a minute: a safety net, and how a lapsed Turnstile
+// verification is still noticed. A closed, connecting or quiet socket gets the
+// 5 s poll back at once. Both pages run this.
+const POLL_MS = 5000;
+const POLL_WHILE_SOCKET_HEALTHY_MS = 60000;
+const SOCKET_HEALTHY_WITHIN_MS = 15000;
+
+function socketHealthy() {
+  const socket = state.socket;
+  return Boolean(socket)
+    && socket.readyState === 1
+    && Date.now() - state.socketLastMessageAt < SOCKET_HEALTHY_WITHIN_MS;
+}
+
+function pollDue() {
+  if (!socketHealthy()) {
+    return true;
+  }
+  return Date.now() - state.lastBootstrapAt >= POLL_WHILE_SOCKET_HEALTHY_MS;
+}
+
 bootstrap();
 window.setInterval(() => {
+  if (state.liveUpdatesStopped || !pollDue()) {
+    return;
+  }
   refreshFromServer().catch(() => {
     // A failed poll (server restarting, network gone) is not an error worth
     // surfacing: the page keeps the last snapshot and the next tick retries.
   });
-}, 5000);
+}, POLL_MS);
 
 // A local clock, deliberately not the five-second network poll. A throttled,
 // backgrounded or offline tab is when the poll stops, and it is exactly when
@@ -4803,18 +5136,49 @@ window.setInterval(renderCodeLife, CODE_LIFE_TICK_MS);
 // Coming back to the tab is the moment the displayed code is most likely to be
 // stale, and waiting up to five seconds for the next poll to say so is five
 // seconds someone can spend sending a dead code.
+//
+// It is also the most common moment for the page to be stuck: copying the
+// code and switching to the MeshCore app to paste it backgrounds the tab, and
+// a phone freezes a backgrounded tab mid-request. So returning cancels any
+// refresh still pending and starts a fresh one, and (after more than a moment
+// away) replaces the socket, which may have been dropped while the phone was
+// not listening.
+const SOCKET_RESTART_AFTER_HIDDEN_MS = 2000;
+
+function resumeLiveUpdates() {
+  if (state.liveUpdatesStopped) {
+    return;
+  }
+  const awayFor = state.hiddenAt ? Date.now() - state.hiddenAt : 0;
+  state.hiddenAt = 0;
+  if (state.socketStarted && awayFor >= SOCKET_RESTART_AFTER_HIDDEN_MS) {
+    restartSocket();
+  }
+  refreshFromServer({ restart: true }).catch(() => {
+    // The poll will try again in a moment; renderCodeLife has already told the
+    // truth about the code from the payload we still hold.
+  });
+}
+
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') {
+    state.hiddenAt = Date.now();
     return;
   }
   renderCodeLife();
   if (state.renderDeferred) {
     render();
   }
-  refreshFromServer().catch(() => {
-    // The poll will try again in a moment; renderCodeLife has already told the
-    // truth about the code from the payload we still hold.
-  });
+  resumeLiveUpdates();
+});
+
+// Back online after a network change (Wi-Fi to cellular): the old connections
+// are likely dead, so treat it like returning to the tab.
+window.addEventListener('online', () => {
+  if (!state.hiddenAt) {
+    state.hiddenAt = Date.now() - SOCKET_RESTART_AFTER_HIDDEN_MS;
+  }
+  resumeLiveUpdates();
 });
 
 window.addEventListener('beforeinstallprompt', (event) => {

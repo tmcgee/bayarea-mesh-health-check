@@ -23,6 +23,7 @@ import {
   resolveFlatBoundaries, resolvePlaces,
 } from './lib/region-places.js';
 import { buildRegionalChannels, compareIntendedScope } from './lib/regional-test-channels.js';
+import { attachMqttStateLogging } from './lib/mqtt-state-log.js';
 import express from 'express';
 import qrcode from 'qrcode-generator';
 import mqtt from 'mqtt';
@@ -1273,7 +1274,7 @@ function deriveRegionInfo(lat, lon) {
 // REGION_FALLBACK=uplink-code additionally lets a listed code stand in for the
 // region *group* of an observer that never publishes coordinates. Those
 // observers are ordinary scoring targets; the inferred group is used for
-// grouping and filtering only, never for the map or for Regions Reached.
+// grouping and filtering and for Regions Reached at region level, never for the map.
 // Without a mapping file nothing is classified and behaviour matches upstream.
 
 function normalizeUplinkCode(value) {
@@ -1516,7 +1517,8 @@ function observerKeyIsExtraReach(observerKey) {
 
 // Coordinates always win. The uplink code is a coarse hint only: it places the
 // observer at the place its code names (a region such as `northbay`, never a
-// county), and the observer can never gain a map marker or Regions Reached credit.
+// county), and the observer can never gain a map marker; it earns Regions Reached
+// credit at region level only (scopeRegionCoverage).
 function resolveObserverRegion(observer) {
   const fromCoordinates = deriveRegionInfo(observer?.lat ?? null, observer?.lon ?? null);
   if (fromCoordinates.place) {
@@ -1545,8 +1547,8 @@ function observerRegionIsInferred(observer) {
 //
 // The two properties that a missing position DOES govern are handled elsewhere
 // and stay strict: the coverage map plots lat/lon so an unlocated observer never
-// gets a marker, and scopeRegionCoverage() counts coordinate-derived places only,
-// so an uplink-inferred place cannot inflate Regions Reached.
+// gets a marker, and scopeRegionCoverage() counts an uplink-inferred place at
+// region level only, never below it.
 //
 // Extra-reach observers are not eligible either: they are shown, never expected.
 function observerIsScoringEligible(observerKey) {
@@ -3284,12 +3286,18 @@ function scopeKeysForPlacement(placement) {
 // Denominator = children with at least one located observer in the scoring set;
 // numerator = children where at least one of them reported. A child with no located
 // observer is invisible to the metric rather than counted as a miss: we have no way
-// to hear from it. Coordinate-derived placements only: an uplink-code place says
-// where the broker thinks a node is, not where it is.
+// to hear from it.
+//
+// Placements: coordinates count at every level. An uplink-code placement counts
+// at region level (depth 0, the top-level places) only. Each listed code names
+// one place, so its region is not in doubt, and an observer that heard the
+// message but publishes no position used to leave its region unreached
+// (2026-12-09, user decision). Below region level an uplink code says where the
+// broker thinks a node is, not where it is, so only coordinates count there.
 function scopeRegionCoverage(entries, seenSet, depth) {
   const children = new Map();
   for (const { key, placement } of entries) {
-    if (!placement?.coordinates) {
+    if (!placement?.place || (!placement.coordinates && depth !== 0)) {
       continue;
     }
     const code = placePathFor(placement.place)[depth];
@@ -5341,6 +5349,15 @@ wss.on('connection', (socket) => {
     type: 'snapshot',
     data: snapshotPayload(),
   }));
+  // Browser heartbeat (app.js): after a quiet spell the page sends "ping" and
+  // replaces the socket if nothing comes back, which is how it finds a
+  // connection a phone lost while the tab was in the background. Anything
+  // else a client sends is ignored, as before.
+  socket.on('message', (data, isBinary) => {
+    if (!isBinary && data.length === 4 && data.toString() === 'ping' && socket.readyState === 1) {
+      socket.send('{"type":"pong"}');
+    }
+  });
 });
 
 server.on('upgrade', (request, socket, head) => {
@@ -5400,7 +5417,29 @@ function startMqtt() {
     broadcastSnapshot(true);
   });
 
-  mqttClient.on('message', ingestMqttMessage);
+  // Feed connection logging (lib/mqtt-state-log.js): when and why the feed
+  // closes, time up and down, reconnect attempts, open checks. Log lines only.
+  const feedLog = attachMqttStateLogging(mqttClient, {
+    logger,
+    broker: brokerLabel(MQTT_URL),
+    openCheckCount: countOpenChecks,
+  });
+
+  mqttClient.on('message', (topic, payload) => {
+    feedLog.noteMessage();
+    ingestMqttMessage(topic, payload);
+  });
+}
+
+// Checks still listening for receipts: not expired and inside their window.
+function countOpenChecks(now = Date.now()) {
+  let open = 0;
+  for (const session of sessions.values()) {
+    if (session.status !== 'expired' && now < session.expiresAt) {
+      open += 1;
+    }
+  }
+  return open;
 }
 
 function startRuntime() {
