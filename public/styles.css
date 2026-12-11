@@ -1121,6 +1121,7 @@ body[data-page-mode="share"] .status-pill::before {
 .session-instructions,
 #message-preview,
 #sender-name,
+#hero-title,
 #channel-name,
 #broker-name,
 #session-status,

@@ -104,7 +104,7 @@ function mapBootstrap(observerDirectory, cartoBasemapKey = 'test-carto-key', { e
       eyebrow: 'MeshCore Observer Coverage',
       headline: 'Check your mesh reach.',
       description: 'Generate a test code, send it to the configured channel, and watch observer coverage build in real time.',
-      version: '1.4.0+upstream.1.3.8',
+      version: '1.4.1+upstream.1.3.8',
       repoUrl: 'https://github.com/tmcgee/bayarea-mesh-health-check',
       changesUrl: 'https://github.com/tmcgee/bayarea-mesh-health-check/blob/main/CHANGES.md',
       map: mapTiles(cartoBasemapKey),
@@ -2332,7 +2332,7 @@ test('on a phone the map starts higher: paired cards, message details folded, he
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/app');
   const kept = page.locator('.health-pocket .health-pocket__stats > .metric-card .metric-label');
-  await expect(kept).toHaveText(['Status', 'Observers Reached', 'Regions Reached', 'Sender']);
+  await expect(kept).toHaveText(['Status', 'Observers Reached', 'Regions Reached', 'Longest Packet']);
   // Two to a row.
   const tops = await kept.evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
   expect(tops[0]).toBe(tops[1]);
@@ -2340,7 +2340,7 @@ test('on a phone the map starts higher: paired cards, message details folded, he
   expect(tops[2]).toBeGreaterThan(tops[0]);
 
   // The other four sit under Show Additional Information, ids intact.
-  await expect(page.locator('#more-results-stats .metric-label')).toHaveText(['Repeaters Found', 'Longest Packet', 'Message Packet', 'Matched Message']);
+  await expect(page.locator('#more-results-stats .metric-label')).toHaveText(['Sender', 'Repeaters Found', 'Message Packet', 'Matched Message']);
   await expect(page.locator('#more-results')).toBeHidden(); // closed <details>
   await page.locator('#additional-info-toggle').click();
   await expect(page.locator('#more-results')).toBeVisible();
@@ -2363,8 +2363,8 @@ test('on a phone the map starts higher: paired cards, message details folded, he
   // Widening puts everything back where it was.
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(page.locator('.health-pocket .health-pocket__stats > .metric-card .metric-label')).toHaveText([
-    'Status', 'Observers Reached', 'Regions Reached', 'Sender',
-    'Repeaters Found', 'Longest Packet', 'Message Packet', 'Matched Message',
+    'Status', 'Observers Reached', 'Regions Reached', 'Longest Packet',
+    'Sender', 'Repeaters Found', 'Message Packet', 'Matched Message',
   ]);
   await expect(page.locator('#more-results')).toBeHidden();
   await expect(page.locator('.dock-brand > .control-utility-actions #ui-theme-toggle')).toHaveCount(1);
@@ -2474,7 +2474,7 @@ test('footer entries break between items, never inside one', async ({ page }) =>
   await expect(page.locator('#site-version-note')).toHaveAttribute('href', 'https://github.com/tmcgee/bayarea-mesh-health-check/blob/main/CHANGES.md');
   await expect(page.locator('#repo-note-link')).toHaveAttribute('href', 'https://github.com/tmcgee/bayarea-mesh-health-check');
   await expect(page.locator('#upstream-note-link')).toHaveCount(0);
-  await expect(page.locator('#site-version-note')).toHaveText('Version: v1.4.0+upstream.1.3.8');
+  await expect(page.locator('#site-version-note')).toHaveText('Version: v1.4.1+upstream.1.3.8');
   await expect(page.locator('#site-version-note')).toHaveAttribute('title', 'Based on yellowcooln/meshcore-health-check v1.3.8 (MIT)');
 
   const tops = [];

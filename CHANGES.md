@@ -7,6 +7,24 @@ patch fixes. Releases before 1.0.0 were `1.3.8+bayarea.1` to `1.3.8+bayarea.22`:
 upstream `v1.3.8` plus a Bay Area build counter. Sections named `vX.Y.Z` alone are
 upstream's own releases.
 
+## v1.4.1+upstream.1.3.8
+
+- On phones, Longest Packet moves into the four cards at the top and Sender
+  moves into Message Details (app page and share page). The sender already
+  knows their own node name; how far the message went is the news. Desktop
+  shows all eight cards as before, with Longest Packet in Sender's old place.
+- The share page heading names the sender once the message is heard:
+  "Observer coverage from Tim's Node." Someone opening a shared link is not
+  the sender, and on a phone the Sender card is now further down. Before the
+  message is heard it still reads "Observer coverage someone shared with
+  you." Long names without spaces wrap instead of running off the card. The
+  link preview is unchanged.
+- When no receipt carries a path distance, the card reads "Farthest
+  Observers: 2.1 mi apart" instead of "Longest Packet: 2.1 mi span". That
+  figure is how far apart the two farthest observers that heard it are, not
+  how far a packet travelled. The tooltip names the pair. Previous checks
+  uses the same label.
+
 ## v1.4.0+upstream.1.3.8
 
 - Region chips show heard out of the check once it has a result (app page and

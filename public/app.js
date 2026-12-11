@@ -36,6 +36,7 @@ const ui = {
   regionCoverageCard: document.querySelector('#region-coverage-card'),
   repeaterCount: document.querySelector('#repeater-count'),
   longestPacketDistance: document.querySelector('#longest-packet-distance'),
+  longestPacketLabel: document.querySelector('#longest-packet-label'),
   senderName: document.querySelector('#sender-name'),
   channelName: document.querySelector('#channel-name'),
   heroEyebrow: document.querySelector('#hero-eyebrow'),
@@ -2259,7 +2260,12 @@ function applySiteBranding(snapshot) {
   }
   if (isSharePage()) {
     ui.heroEyebrow.textContent = 'Shared Result';
-    ui.heroTitle.textContent = 'Observer coverage someone shared with you.';
+    // Whose result this is: the reader of a shared link is not the sender, and
+    // the Sender card sits in Message Details on phones, so the heading names them.
+    const sharedSender = String(currentSession()?.sender || '').trim();
+    ui.heroTitle.textContent = sharedSender
+      ? `Observer coverage from ${sharedSender}.`
+      : 'Observer coverage someone shared with you.';
     setHeroSentence(
       'This page is read-only. Review the result from',
       'or open the full dashboard to run your own check.',
@@ -4297,7 +4303,9 @@ function buildDrawerContent() {
                 ${drawerStat('Signal Quality', signal.value)}
                 ${drawerStat('Spread', latency.value)}
                 ${drawerStat('Observer Reports', String(receipts.length))}
-                ${drawerStat('Longest Packet', session?.longestPacketDistanceText || '--')}
+                ${session?.longestPacketDistanceSource === 'observer-span' && session?.longestPacketDistanceText
+                  ? drawerStat('Farthest Observers', `${session.longestPacketDistanceText} apart`)
+                  : drawerStat('Longest Packet', session?.longestPacketDistanceText || '--')}
                 ${drawerStat('Sender', session?.sender || '--')}
               </div>
             </section>
@@ -4475,6 +4483,10 @@ function render() {
     ui.repeaterCount.textContent = '--';
     if (ui.longestPacketDistance) {
       ui.longestPacketDistance.textContent = '--';
+      ui.longestPacketDistance.removeAttribute('title');
+    }
+    if (ui.longestPacketLabel) {
+      ui.longestPacketLabel.textContent = 'Longest Packet';
     }
     ui.senderName.textContent = '--';
     ui.channelName.textContent = channelLabel;
@@ -4551,13 +4563,20 @@ function render() {
   renderRegionCoverage(score, healthMeasured && hasTarget);
   ui.repeaterCount.textContent = healthMeasured ? String(session.repeaterCount || 0) : '--';
   if (ui.longestPacketDistance) {
+    // No receipt carried a path distance: the figure is how far apart the two
+    // farthest observers that heard it are, not a packet's travel, so the card
+    // says so in its label rather than a trailing word.
+    const span = session.longestPacketDistanceSource === 'observer-span';
     const distanceText = session.longestPacketDistanceText || '--';
-    ui.longestPacketDistance.textContent = session.longestPacketDistanceSource === 'observer-span'
-      ? `${distanceText} span`
+    ui.longestPacketDistance.textContent = span && session.longestPacketDistanceText
+      ? `${distanceText} apart`
       : distanceText;
+    if (ui.longestPacketLabel) {
+      ui.longestPacketLabel.textContent = span ? 'Farthest Observers' : 'Longest Packet';
+    }
     if (session.longestPacketDistancePair) {
       ui.longestPacketDistance.title =
-        `${session.longestPacketDistancePair.fromLabel} to ${session.longestPacketDistancePair.toLabel}`;
+        `Farthest apart: ${session.longestPacketDistancePair.fromLabel} to ${session.longestPacketDistancePair.toLabel}`;
     } else {
       ui.longestPacketDistance.removeAttribute('title');
     }
@@ -5027,7 +5046,7 @@ window.addEventListener('keydown', (event) => {
 // map starts higher. Nodes are moved, never copied, so every id, listener and
 // cached ui reference keeps working, and they go back in their original order
 // when the screen widens (rotation, desktop resize).
-//  - Repeaters Found, Longest Packet, Message Packet and Matched Message
+//  - Sender, Repeaters Found, Message Packet and Matched Message
 //    (data-phone-detail) move from Current Health into "Message Details" in
 //    Show Additional Information, just above Previous checks. Both pages.
 //  - The header buttons (Light, Install, Bay Area Mesh) move to the footer.

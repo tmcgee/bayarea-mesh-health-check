@@ -24,7 +24,7 @@ function shareBootstrap(cartoBasemapKey = 'test-carto-key') {
       eyebrow: 'MeshCore Observer Coverage',
       headline: 'Check your mesh reach.',
       description: 'Generate a test code, send it to the configured channel, and watch observer coverage build in real time.',
-      version: '1.4.0+upstream.1.3.8',
+      version: '1.4.1+upstream.1.3.8',
       repoUrl: 'https://github.com/tmcgee/bayarea-mesh-health-check',
       changesUrl: 'https://github.com/tmcgee/bayarea-mesh-health-check/blob/main/CHANGES.md',
       map,
@@ -287,6 +287,44 @@ test('share page leads with Run Your Own Check and puts Share after the map at 3
   // The icon widens it past the app header's 172px column; nothing is cut off.
   const fits = await ownCheck.evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
   expect(fits).toBe(true);
+});
+
+// The reader of a shared link is not the sender, and on a phone the Sender card
+// sits in Message Details, so the heading says whose result it is.
+test('share page heading names the sender once heard, and the generic line before', async ({ page }) => {
+  await mockShareRoutes(page, { session: waitingSession() });
+  await page.goto('/share/share-session');
+  await expect(page.locator('#session-code')).toHaveText('MHC-7F98BB');
+  await expect(page.locator('#hero-title')).toHaveText('Observer coverage someone shared with you.');
+
+  await page.unroute('**/api/sessions/share-session');
+  await mockShareRoutes(page, { session: heardSession() });
+  await page.goto('/share/share-session');
+  await expect(page.locator('#hero-title')).toHaveText('Observer coverage from N6ABC.', { timeout: 10000 });
+});
+
+// With no path distance the figure is the gap between the two farthest observers,
+// not how far a packet went; the label says so. On a phone it is a top card and
+// Sender moves to Message Details.
+test('share page labels the observer-span fallback and leads with it on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockShareRoutes(page, { session: heardSession() });
+  await page.goto('/share/share-session');
+  await expect(page.locator('#health-label')).toHaveText('FAIR', { timeout: 10000 });
+  await expect(page.locator('.health-pocket .health-pocket__stats > .metric-card .metric-label'))
+    .toHaveText(['Sent', 'Observers Reached', 'Regions Reached', 'Farthest Observers']);
+  await expect(page.locator('#longest-packet-distance')).toHaveText('2.1 mi apart');
+  await expect(page.locator('#more-results-stats .metric-label'))
+    .toHaveText(['Sender', 'Repeaters Found', 'Message Packet', 'Matched Message']);
+});
+
+test('share page shows Longest Packet without a suffix for a path distance', async ({ page }) => {
+  const session = { ...heardSession(), longestPacketDistanceSource: 'path', longestPacketDistanceText: '14.2 mi' };
+  await mockShareRoutes(page, { session });
+  await page.goto('/share/share-session');
+  await expect(page.locator('#health-label')).toHaveText('FAIR', { timeout: 10000 });
+  await expect(page.locator('#longest-packet-label')).toHaveText('Longest Packet');
+  await expect(page.locator('#longest-packet-distance')).toHaveText('14.2 mi');
 });
 
 test('share page drops the result line and says so when the shared result is gone', async ({ page }) => {
