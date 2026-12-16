@@ -221,6 +221,9 @@ defense. Private/internal deployments can disable it.
 - Set `CORESCOPE_URL` to a CoreScope root such as
   `https://analyzer.newenglandme.sh` to open matched message hashes in
   CoreScope.
+- Set `EXPLAINER_VIDEO_URL` to a video link, such as a YouTube watch URL, to
+  show an explainer link in Three Easy Steps and on shared results. Leave it
+  blank to hide the link.
 - `DASH_BROKER_HOST` affects only the dashboard label shown to users.
 - `OBSERVER_HASH_DISPLAY_BYTES` affects only observer prefix display.
 - `OBSERVER_RETENTION_SECONDS=0` disables stale-observer pruning.

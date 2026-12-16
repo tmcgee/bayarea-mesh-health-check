@@ -46,6 +46,8 @@ const ui = {
   heroChannel: document.querySelector('#hero-channel'),
   brokerName: document.querySelector('#broker-name'),
   externalLink: document.querySelector('#external-link'),
+  explainerVideo: document.querySelector('#explainer-video'),
+  explainerVideoLink: document.querySelector('#explainer-video-link'),
   repoNoteLink: document.querySelector('#repo-note-link'),
   siteVersionNote: document.querySelector('#site-version-note'),
   messagePreview: document.querySelector('#message-preview'),
@@ -2237,6 +2239,7 @@ function applySiteBranding(snapshot) {
   const upstreamBase = (version.match(/\+upstream\.(\d+\.\d+\.\d+)$/) || [])[1] || '';
   const externalUrl = String(site.externalLinkUrl || '').trim();
   const externalLabel = String(site.externalLinkLabel || '').trim() || 'External Link';
+  const explainerUrl = String(site.explainerVideoUrl || '').trim();
   const description = site.description
     || 'Generate a test code, send it to the configured channel, and watch observer coverage build in real time.';
   const [prefix, ...suffixParts] = description.split('configured channel');
@@ -2257,6 +2260,11 @@ function applySiteBranding(snapshot) {
     ui.externalLink.href = '#';
     ui.externalLink.textContent = 'External Link';
     ui.externalLink.classList.add('hidden');
+  }
+  // Same element ids on both pages; only the wording in the HTML differs.
+  if (ui.explainerVideo && ui.explainerVideoLink) {
+    ui.explainerVideoLink.href = explainerUrl || '#';
+    ui.explainerVideo.hidden = !explainerUrl;
   }
   if (isSharePage()) {
     ui.heroEyebrow.textContent = 'Shared Result';

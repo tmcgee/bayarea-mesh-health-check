@@ -3985,3 +3985,69 @@ body[data-ui-theme="light"] #ui-theme-toggle { --icon: var(--icon-moon); }
     flex-basis: 100%;
   }
 }
+
+/* Explainer video link (EXPLAINER_VIDEO_URL). A text link, not a button: it is
+   help, not a step. Underlined like the hash links, with the outward arrow
+   the external header link uses, and a 44px-tall tap target. App page: right
+   of "Three Easy Steps!". Share page: under the header sentence, and under Run
+   Your Own Check on a phone. */
+.explainer-video {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.3;
+}
+
+.explainer-video[hidden] {
+  display: none;
+}
+
+#explainer-video-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  color: var(--muted-strong);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+#explainer-video-link::after {
+  content: "";
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  background-color: currentColor;
+  -webkit-mask: var(--icon-external) center / contain no-repeat;
+  mask: var(--icon-external) center / contain no-repeat;
+}
+
+#explainer-video-link:hover,
+#explainer-video-link:focus-visible {
+  color: var(--accent-strong);
+  outline: none;
+}
+
+#explainer-video-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+/* App page: the panel header is a wrapping flex row; centre the link against
+   the heading's line, not the top of the 44px box. */
+.panel-header > .explainer-video {
+  margin-top: -10px;
+}
+
+.hero-stage__lead .dock-brand > .explainer-video--share {
+  grid-column: 1 / 3;
+  grid-row: 3;
+  margin-top: 2px;
+}
+
+@media (max-width: 720px) {
+  .hero-stage__lead .dock-brand > .explainer-video--share {
+    grid-area: 4 / 1 / auto / -1;
+    margin-top: 4px;
+  }
+}

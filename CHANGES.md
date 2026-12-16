@@ -7,6 +7,19 @@ patch fixes. Releases before 1.0.0 were `1.3.8+bayarea.1` to `1.3.8+bayarea.22`:
 upstream `v1.3.8` plus a Bay Area build counter. Sections named `vX.Y.Z` alone are
 upstream's own releases.
 
+## v1.4.2+upstream.1.3.8
+
+- An optional explainer video link, set with `EXPLAINER_VIDEO_URL` in `.env`.
+  The app page shows "Watch how it works" beside the Three Easy Steps
+  heading. The share page shows "New to MeshCore? Watch the explainer video"
+  under the header, and under Run Your Own Check on a phone: someone opening a
+  shared link may not know MeshCore. Both open the video in a new tab. Blank,
+  the default, hides the link on both pages. The video is linked, not
+  embedded, so no YouTube content loads with the page.
+- Step 2 reads "Send the code MHC-AB6783 as a message in the #health-check
+  channel." It said "to the #health-check channel", which can read as sending
+  the code somewhere other than an ordinary message.
+
 ## v1.4.1+upstream.1.3.8
 
 - On phones, Longest Packet moves into the four cards at the top and Sender

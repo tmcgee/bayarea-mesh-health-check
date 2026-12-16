@@ -104,7 +104,7 @@ function mapBootstrap(observerDirectory, cartoBasemapKey = 'test-carto-key', { e
       eyebrow: 'MeshCore Observer Coverage',
       headline: 'Check your mesh reach.',
       description: 'Generate a test code, send it to the configured channel, and watch observer coverage build in real time.',
-      version: '1.4.1+upstream.1.3.8',
+      version: '1.4.2+upstream.1.3.8',
       repoUrl: 'https://github.com/tmcgee/bayarea-mesh-health-check',
       changesUrl: 'https://github.com/tmcgee/bayarea-mesh-health-check/blob/main/CHANGES.md',
       map: mapTiles(cartoBasemapKey),
@@ -328,6 +328,7 @@ test('the steps carry counter markers and every control wears one coat', async (
   await expect(page.locator('#channel-name')).toHaveText(channel);
   const code = await page.locator('#session-code').innerText();
   await expect(page.locator('#session-instructions strong')).toHaveText(code);
+  await expect(page.locator('#session-instructions')).toHaveText(`Send the code ${code} as a message in the ${channel} channel.`);
 
   // Nothing is filled in until a message lands.
   await expect(page.locator('#session-status')).toHaveText('--');
@@ -2474,7 +2475,7 @@ test('footer entries break between items, never inside one', async ({ page }) =>
   await expect(page.locator('#site-version-note')).toHaveAttribute('href', 'https://github.com/tmcgee/bayarea-mesh-health-check/blob/main/CHANGES.md');
   await expect(page.locator('#repo-note-link')).toHaveAttribute('href', 'https://github.com/tmcgee/bayarea-mesh-health-check');
   await expect(page.locator('#upstream-note-link')).toHaveCount(0);
-  await expect(page.locator('#site-version-note')).toHaveText('Version: v1.4.1+upstream.1.3.8');
+  await expect(page.locator('#site-version-note')).toHaveText('Version: v1.4.2+upstream.1.3.8');
   await expect(page.locator('#site-version-note')).toHaveAttribute('title', 'Based on yellowcooln/meshcore-health-check v1.3.8 (MIT)');
 
   const tops = [];
@@ -2661,7 +2662,7 @@ function lifeSession(overrides = {}) {
   return {
     id: 'life-session',
     code,
-    instructions: `Send the code ${code} to the #health-check channel.`,
+    instructions: `Send the code ${code} as a message in the #health-check channel.`,
     status: 'waiting',
     createdAt: Date.now() - 1000,
     expiresAt: Date.now() + 600000,
@@ -2870,7 +2871,7 @@ test('a live code shows a countdown and no dead styling', async ({ page }) => {
   await expect(page.locator('#session-code-expiry')).toContainText(/^Expires in \d+:\d\d$/);
   await expect(page.locator('#session-code-expiry')).not.toHaveClass(/is-dead/);
   await expect(page.locator('#session-code')).not.toHaveClass(/is-dead/);
-  await expect(page.locator('#session-instructions')).toContainText('Send the code MHC-LIFE01');
+  await expect(page.locator('#session-instructions')).toHaveText('Send the code MHC-LIFE01 as a message in the #health-check channel.');
   await expect(page.locator('#session-code-label')).toHaveText('Active Code');
   // A live code is genuinely still waiting, so the headline says so.
   await expect(page.locator('#health-label')).toHaveText('Waiting');
@@ -3552,4 +3553,53 @@ test('the 5 s bootstrap poll returns as soon as the socket goes quiet', async ({
   const before = bootstrap.count;
   await page.clock.runFor(20000);
   expect(bootstrap.count - before).toBeGreaterThanOrEqual(3);
+});
+
+// The explainer link (EXPLAINER_VIDEO_URL). The test server sets none, so the
+// configured case patches the real bootstrap with a video URL.
+const EXPLAINER_URL = 'https://www.youtube.com/watch?v=abc123XYZ_-';
+
+async function openWithExplainer(page) {
+  await page.addInitScript(() => {
+    window.WebSocket = class {
+      addEventListener() {}
+      close() {}
+    };
+  });
+  await page.route('**/api/bootstrap', async (route) => {
+    const response = await route.fetch();
+    const payload = await response.json();
+    payload.site = { ...payload.site, explainerVideoUrl: EXPLAINER_URL };
+    await route.fulfill({ response, json: payload });
+  });
+  await page.goto('/app');
+  await expect(page.locator('#session-code')).toContainText('MHC-', { timeout: 10000 });
+}
+
+test('no explainer link in Three Easy Steps when none is configured', async ({ page }) => {
+  await page.goto('/app');
+  await expect(page.locator('#session-code')).toContainText('MHC-', { timeout: 10000 });
+  await expect(page.locator('#explainer-video')).toBeHidden();
+});
+
+test('Three Easy Steps links the explainer video in a new tab, on desktop and phone', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openWithExplainer(page);
+  const link = page.locator('#command-center .panel-header #explainer-video-link');
+  await expect(link).toBeVisible();
+  await expect(link).toHaveText('Watch how it works');
+  await expect(link).toHaveAttribute('href', EXPLAINER_URL);
+  await expect(link).toHaveAttribute('target', '_blank');
+  await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  const box = await link.boundingBox();
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  // Beside the heading on desktop.
+  const heading = await page.locator('#command-center .panel-header h2').boundingBox();
+  expect(box.x).toBeGreaterThan(heading.x + heading.width);
+
+  // Phone: still in the panel header, and nothing runs off the screen.
+  await page.setViewportSize({ width: 360, height: 800 });
+  await expect(link).toBeVisible();
+  const phoneBox = await link.boundingBox();
+  expect(phoneBox.x + phoneBox.width).toBeLessThanOrEqual(360);
 });

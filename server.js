@@ -161,6 +161,24 @@ function normalizeSiteUrl(value) {
   }
 }
 
+// Like normalizeSiteUrl, but keeps the query and fragment: a YouTube watch
+// link carries its video id in ?v= and a start time in &t=.
+function normalizeLinkUrl(value) {
+  const raw = String(value || '').trim();
+  if (!raw) {
+    return '';
+  }
+  try {
+    const parsed = new URL(raw);
+    if (!['http:', 'https:'].includes(parsed.protocol)) {
+      return '';
+    }
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
 function normalizeDistanceUnit(value) {
   const normalized = String(value || '').trim().toLowerCase();
   return ['km', 'kilometer', 'kilometers'].includes(normalized) ? 'km' : 'mi';
@@ -520,6 +538,10 @@ function mapTileConfig() {
 
 const EXTERNAL_LINK_URL = normalizeSiteUrl(envValue('EXTERNAL_LINK_URL', ''));
 const EXTERNAL_LINK_LABEL = envValue('EXTERNAL_LINK_LABEL', '');
+// Explainer video: a text link in Three Easy Steps on the app page and under
+// the header on the share page, opening the video in a new tab. Hidden when
+// blank. The wording is in the HTML, so each page can word it differently.
+const EXPLAINER_VIDEO_URL = normalizeLinkUrl(envValue('EXPLAINER_VIDEO_URL', ''));
 const DASH_BROKER_HOST = envValue('DASH_BROKER_HOST', '');
 const APP_TITLE_OVERRIDE = envValue('APP_TITLE', '');
 const TRUST_PROXY = normalizeTrustProxy(envValue('TRUST_PROXY', '1'));
@@ -4043,7 +4065,7 @@ function serializeSession(session, request = null) {
     expiresAt: session.expiresAt,
     resultExpiresAt: sessionRetentionDeadline(session),
     status: session.status,
-    instructions: `Send the code ${session.code} to the ${testChannelLabel} channel.`,
+    instructions: `Send the code ${session.code} as a message in the ${testChannelLabel} channel.`,
     useCount: session.useCount,
     maxUses: session.maxUses,
     usesRemaining: Math.max(0, session.maxUses - session.useCount),
@@ -4138,6 +4160,7 @@ function snapshotPayload() {
       coreScopeUrl: CORESCOPE_URL,
       externalLinkUrl: EXTERNAL_LINK_URL,
       externalLinkLabel: EXTERNAL_LINK_LABEL,
+      explainerVideoUrl: EXPLAINER_VIDEO_URL,
       map: mapTiles,
     },
     mqtt: {

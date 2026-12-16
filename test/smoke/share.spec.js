@@ -4,7 +4,7 @@ import { expect, test } from '@playwright/test';
 // share page renders the same coverage map component as the dashboard, so it
 // needs the same map/site/observer fields even though nothing here is
 // exercised by these tests beyond keeping the page from erroring out.
-function shareBootstrap(cartoBasemapKey = 'test-carto-key') {
+function shareBootstrap(cartoBasemapKey = 'test-carto-key', { explainerVideoUrl = '' } = {}) {
   const tileUrl = cartoBasemapKey
     ? `https://{s}.basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png?key=${encodeURIComponent(cartoBasemapKey)}`
     : 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
@@ -24,9 +24,10 @@ function shareBootstrap(cartoBasemapKey = 'test-carto-key') {
       eyebrow: 'MeshCore Observer Coverage',
       headline: 'Check your mesh reach.',
       description: 'Generate a test code, send it to the configured channel, and watch observer coverage build in real time.',
-      version: '1.4.1+upstream.1.3.8',
+      version: '1.4.2+upstream.1.3.8',
       repoUrl: 'https://github.com/tmcgee/bayarea-mesh-health-check',
       changesUrl: 'https://github.com/tmcgee/bayarea-mesh-health-check/blob/main/CHANGES.md',
+      explainerVideoUrl,
       map,
     },
     mqtt: { connected: false, broker: 'mqtt.example.test', topics: ['meshcore/BOS/#'] },
@@ -133,7 +134,7 @@ function heardSession(id = 'share-session', code = 'MHC-7F98BB') {
   };
 }
 
-async function mockShareRoutes(page, { session, cartoBasemapKey = 'test-carto-key' } = {}) {
+async function mockShareRoutes(page, { session, cartoBasemapKey = 'test-carto-key', explainerVideoUrl = '' } = {}) {
   await page.addInitScript(() => {
     window.WebSocket = class {
       addEventListener() {}
@@ -142,7 +143,7 @@ async function mockShareRoutes(page, { session, cartoBasemapKey = 'test-carto-ke
   });
   await page.route('**/api/bootstrap', (route) => route.fulfill({
     contentType: 'application/json',
-    body: JSON.stringify(shareBootstrap(cartoBasemapKey)),
+    body: JSON.stringify(shareBootstrap(cartoBasemapKey, { explainerVideoUrl })),
   }));
   await page.route('**/api/sessions/share-session', (route) => route.fulfill({
     contentType: 'application/json',
@@ -448,4 +449,41 @@ test('share page keeps its copy controls usable for a long-dead shared code', as
   // The dashboard's own copy button is hidden on this page rather than
   // repurposed, and the dead-code rule must not have touched it either.
   await expect(page.locator('#copy-session-code')).toBeHidden();
+});
+
+const EXPLAINER_URL = 'https://www.youtube.com/watch?v=abc123XYZ_-';
+
+test('share page has no explainer link when none is configured', async ({ page }) => {
+  await mockShareRoutes(page, { session: waitingSession() });
+  await page.goto('/share/share-session');
+  await expect(page.locator('#session-code')).toHaveText('MHC-7F98BB', { timeout: 10000 });
+  await expect(page.locator('#explainer-video')).toBeHidden();
+});
+
+test('share page words the explainer link for a newcomer, under Run Your Own Check on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockShareRoutes(page, { session: waitingSession(), explainerVideoUrl: EXPLAINER_URL });
+  await page.goto('/share/share-session');
+  await expect(page.locator('#session-code')).toHaveText('MHC-7F98BB', { timeout: 10000 });
+
+  const link = page.locator('#explainer-video-link');
+  await expect(link).toBeVisible();
+  await expect(link).toHaveText('New to MeshCore? Watch the explainer video');
+  await expect(link).toHaveAttribute('href', EXPLAINER_URL);
+  await expect(link).toHaveAttribute('target', '_blank');
+  await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  const box = await link.boundingBox();
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  const ownCheckBottom = await page.locator('#start-own-check-link')
+    .evaluate((el) => el.getBoundingClientRect().bottom);
+  expect(box.y).toBeGreaterThanOrEqual(ownCheckBottom);
+
+  // Desktop: under the header sentence, beside nothing, still the same link.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(link).toBeVisible();
+  const ledeBottom = await page.locator('.dock-lede').evaluate((el) => el.getBoundingClientRect().bottom);
+  const desktopBox = await link.boundingBox();
+  expect(desktopBox.y).toBeGreaterThanOrEqual(ledeBottom - 1);
+  const fits = await link.evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
+  expect(fits).toBe(true);
 });

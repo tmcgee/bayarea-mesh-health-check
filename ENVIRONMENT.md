@@ -20,6 +20,7 @@ in source files.
 | `MAP_TILE_LIGHT_URL` | blank | Full tile-URL override for the light basemap. Wins over `CARTO_BASEMAP_KEY`. |
 | `EXTERNAL_LINK_URL` | blank | Optional HTTP(S) hero/control-center external link URL. Other URL schemes are rejected. |
 | `EXTERNAL_LINK_LABEL` | blank | Label for the optional external link. |
+| `EXPLAINER_VIDEO_URL` | blank | Optional HTTP(S) link to an explainer video, opened in a new tab. The app page shows "Watch how it works" in the Three Easy Steps header; the share page shows "New to MeshCore? Watch the explainer video" under the header. The query string is kept (YouTube's `?v=`). Other URL schemes are rejected. Blank hides the link on both pages. |
 | `LOG_LEVEL` | `info` | Use `debug` only while troubleshooting ingest or decode behavior. |
 | `TRUST_PROXY` | `1` | Express proxy trust setting. Use `1` behind one trusted reverse proxy or `false` for direct access so client IP rate limits cannot be spoofed with forwarded headers. |
 | `DISTANCE_UNIT` | `mi` | Distance labels for packet-path estimates. Use `mi` or `km`. |

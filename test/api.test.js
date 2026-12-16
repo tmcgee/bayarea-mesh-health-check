@@ -33,6 +33,7 @@ process.env.DASH_BROKER_HOST = 'mqtt.example.test:443';
 process.env.CORESCOPE_URL = 'https://analyzer.example.test';
 process.env.CARTO_BASEMAP_KEY = 'test-carto-key';
 process.env.EXTERNAL_LINK_URL = 'javascript:alert(1)';
+process.env.EXPLAINER_VIDEO_URL = 'https://www.youtube.com/watch?v=abc123XYZ_-&t=30s';
 process.env.TEST_CHANNEL_NAME = 'health-check';
 process.env.TEST_CHANNEL_SECRET = 'E6D973AAC5101145AD3A3F3A0B3D52EB';
 process.env.OBSERVER_RETENTION_SECONDS = '14400';
@@ -119,12 +120,14 @@ test('GET /api/bootstrap returns site and channel configuration', async () => {
 
   const payload = await response.json();
   assert.equal(payload.site.title, 'MeshCore Observer Coverage');
-  assert.equal(payload.site.version, '1.4.1+upstream.1.3.8');
+  assert.equal(payload.site.version, '1.4.2+upstream.1.3.8');
   assert.equal(payload.site.repoUrl, 'https://github.com/tmcgee/bayarea-mesh-health-check');
   assert.equal(payload.site.changesUrl, 'https://github.com/tmcgee/bayarea-mesh-health-check/blob/main/CHANGES.md');
   assert.equal(payload.site.upstreamUrl, undefined);
   assert.equal(payload.site.coreScopeUrl, 'https://analyzer.example.test');
   assert.equal(payload.site.externalLinkUrl, '');
+  // The query string carries the video id, so it is kept (unlike SITE_URL).
+  assert.equal(payload.site.explainerVideoUrl, 'https://www.youtube.com/watch?v=abc123XYZ_-&t=30s');
   assert.equal(payload.testChannel.name, 'health-check');
   assert.equal(payload.testChannel.hash, '99');
   assert.equal(payload.turnstile.enabled, false);
@@ -195,6 +198,8 @@ test('POST /api/sessions creates a session and GET returns it', async () => {
 
   assert.equal(createResponse.status, 201);
   const created = await createResponse.json();
+  // Step 2: the code goes in a message, not to the channel as such.
+  assert.equal(created.instructions, `Send the code ${created.code} as a message in the #health-check channel.`);
   assert.match(created.code, /^MHC-[0-9A-F]{6}$/);
   assert.equal(created.status, 'waiting');
   assert.equal(created.maxUses, 3);

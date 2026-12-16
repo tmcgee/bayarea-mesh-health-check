@@ -23,6 +23,7 @@ process.env.OBSERVERS_FILE = observerFile;
 process.env.OBSERVER_ACTIVITY_FILE = observerActivityFile;
 process.env.RESULTS_FILE = resultsFile;
 process.env.SITE_URL = 'https://mesh.example.org/check/';
+process.env.EXPLAINER_VIDEO_URL = 'javascript:alert(1)';
 
 const serverModule = await import(
   `${pathToFileURL(path.join(REPO_DIR, 'server.js')).href}?site-url-test=${Date.now()}`
@@ -89,4 +90,11 @@ test('SITE_URL is used for server-rendered public metadata', async () => {
   const html = await response.text();
   assert.match(html, /<meta property="og:url" content="https:\/\/mesh\.example\.org\/check\/share\/example-session">/);
   assert.match(html, /<meta property="og:image" content="https:\/\/mesh\.example\.org\/check\/logo\.png">/);
+});
+
+test('EXPLAINER_VIDEO_URL rejects non-HTTP(S) schemes', async () => {
+  const response = await fetch(`${baseUrl}/api/bootstrap`);
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  assert.equal(payload.site.explainerVideoUrl, '');
 });
