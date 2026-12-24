@@ -7,6 +7,27 @@ patch fixes. Releases before 1.0.0 were `1.3.8+bayarea.1` to `1.3.8+bayarea.22`:
 upstream `v1.3.8` plus a Bay Area build counter. Sections named `vX.Y.Z` alone are
 upstream's own releases.
 
+## v1.5.0+upstream.1.3.8
+
+- Private, read-only access to stored sessions, off unless `SESSIONS_TOKEN` is
+  set in `.env`. `GET /api/sessions` returns the sessions created in a time
+  range: `since` and `until` (epoch milliseconds or an ISO date; the last hour
+  by default), `heard=true` or `false`, `limit` (50, up to 100), and `after`,
+  which takes the previous page's `next`. `code=MHC-XXXXXX` finds one by its
+  code. Each is the stored record plus the score its result page shows. Send the
+  token in an `x-sessions-token` header. It is separate from `ADMIN_TOKEN` and
+  cannot change anything. `GET /api/sessions/<id>` stays public, as before.
+- A result sent with 1-byte path IDs says so beside the score (app page and
+  share page): "Sent with 1-byte path IDs, the MeshCore default. Many repeaters
+  share the same ID, so most can't be named or mapped. The score is not
+  affected." MHC-3EBF85 showed 53 repeaters as bare IDs with no names,
+  positions or path maps, which looked like a fault. The note does not suggest
+  changing the setting. It is hidden for 2-byte and 3-byte sends, mixed widths,
+  and messages heard with no repeater hop.
+- On desktop, the notes beside the score (extra reach, and why there is no
+  grade) no longer push the stats below the ring. Each has its own row under
+  both. Phones are unchanged.
+
 ## v1.4.2+upstream.1.3.8
 
 - An optional explainer video link, set with `EXPLAINER_VIDEO_URL` in `.env`.

@@ -32,6 +32,7 @@ const ui = {
   regionCoverage: document.querySelector('#region-coverage'),
   healthNote: document.querySelector('#health-note'),
   extraReachNote: document.querySelector('#extra-reach-note'),
+  pathIdNote: document.querySelector('#path-id-note'),
   healthScope: document.querySelector('#health-scope'),
   regionCoverageCard: document.querySelector('#region-coverage-card'),
   repeaterCount: document.querySelector('#repeater-count'),
@@ -469,6 +470,30 @@ function renderExtraReachNote(session) {
   const where = areas.length > 0 ? ` in ${areas.join(' and ')}` : '';
   ui.extraReachNote.textContent = `Also heard by ${observers.length} observer${observers.length === 1 ? '' : 's'}${where}, outside the scored area. Not counted in the score.`;
   ui.extraReachNote.classList.remove('hidden');
+}
+
+// True when every repeater hop in the result is a 1-byte (two hex character) ID.
+// The last hop of a path is the observer itself, which is known from the topic
+// at any width, so it is not evidence; a result heard only directly has none.
+function sentWithOneBytePathIds(session) {
+  const receipts = Array.isArray(session?.receipts) ? session.receipts : [];
+  const repeaterHops = receipts.flatMap((receipt) => receiptPathHopList(receipt).slice(0, -1));
+  return repeaterHops.length > 0
+    && repeaterHops.every((hop) => String(hop?.hash || '').length === 2);
+}
+
+// Why the repeaters are bare IDs. Explains only: Bay Area guidance is to leave
+// companions at the 1-byte default until enough repeaters run firmware 1.14, so
+// it must not suggest switching.
+function renderPathIdNote(session) {
+  if (!ui.pathIdNote) {
+    return;
+  }
+  const show = sentWithOneBytePathIds(session);
+  ui.pathIdNote.textContent = show
+    ? "Sent with 1-byte path IDs, the MeshCore default. Many repeaters share the same ID, so most can't be named or mapped. The score is not affected."
+    : '';
+  ui.pathIdNote.classList.toggle('hidden', !show);
 }
 
 // The score is a view over the receipts: All by default, or the place picked in
@@ -4480,6 +4505,7 @@ function render() {
       ui.healthNote.classList.add('hidden');
     }
     renderExtraReachNote(null);
+    renderPathIdNote(null);
     if (ui.regionCoverage) {
       ui.regionCoverage.textContent = '--';
       ui.regionCoverage.removeAttribute('title');
@@ -4563,6 +4589,7 @@ function render() {
   renderHealthScope(score);
   renderHealthNote(score, healthMeasured, healthRated);
   renderExtraReachNote(session);
+  renderPathIdNote(session);
   // Until the test message is heard, these counters have no result to report.
   // A measured 0 is meaningful; an unmeasured 0 just looks like a failure.
   ui.observedCount.textContent = !healthMeasured

@@ -442,6 +442,15 @@ const OBSERVER_RESEED_TIMEOUT_MS = Math.max(30000, envNumber('OBSERVER_RESEED_TI
 // are not competing with a subprocess that may run for minutes.
 const OBSERVER_RESEED_BOOT_DELAY_MS = Math.max(0, envNumber('OBSERVER_RESEED_BOOT_DELAY_MS', 60000));
 const ADMIN_TOKEN = envValue('ADMIN_TOKEN', '');
+// Read-only access to stored sessions. Separate from ADMIN_TOKEN, which can start
+// a reseed, so either can be revoked alone.
+const SESSIONS_TOKEN = envValue('SESSIONS_TOKEN', '');
+const SESSIONS_DEFAULT_WINDOW_MS = 60 * 60 * 1000;
+const SESSIONS_PAGE_DEFAULT = 50;
+// Scoring a page holds up the app while it runs, so pages stay small.
+const SESSIONS_PAGE_MAX = 100;
+const SESSIONS_READ_RATE_MAX = 120;
+const SESSIONS_READ_RATE_WINDOW_MS = 60 * 1000;
 const UPLINK_CODES_FILE = envValue('UPLINK_CODES_FILE', '');
 // Optional list of public MeshCore routing-scope names (ported from upstream v1.4.0, JSON
 // here). Blank disables name matching; a configured file that is missing or invalid fails
@@ -5300,6 +5309,102 @@ app.get('/api/sessions/:sessionId', (request, response) => {
     return;
   }
   response.json(serializeSession(session, request));
+});
+
+// Read-only access to stored sessions. Disabled unless SESSIONS_TOKEN is set.
+// Compared as bytes: a header can hold a character that is two bytes in UTF-8,
+// and timingSafeEqual throws when the lengths differ.
+function requireSessionsToken(request, response, next) {
+  response.set('Cache-Control', 'no-store');
+  if (!SESSIONS_TOKEN) {
+    response.status(404).json({ error: 'not enabled' });
+    return;
+  }
+  const supplied = Buffer.from(String(request.get('x-sessions-token') || ''));
+  const expected = Buffer.from(SESSIONS_TOKEN);
+  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+    response.status(403).json({ error: 'forbidden' });
+    return;
+  }
+  next();
+}
+
+const sessionsAccess = [rateLimit('sessions-read', SESSIONS_READ_RATE_MAX, SESSIONS_READ_RATE_WINDOW_MS), requireSessionsToken];
+
+// The stored record plus the score the result page shows, which is worked out on
+// read and never stored.
+function sessionWithScore(session, request) {
+  const result = serializeSession(session, request);
+  return {
+    ...serializeSessionRecord(session),
+    score: {
+      heard: result.observedCount,
+      expected: result.expectedCount,
+      percent: result.healthPercent,
+      measured: result.healthMeasured,
+      rated: result.healthRated,
+      unratedReason: result.healthUnratedReason,
+      scopes: result.scopeScores,
+    },
+    expectedKeys: result.expectedObservers.map((observer) => observer.key),
+    extraReachKeys: result.extraReach.observers.map((observer) => observer.key),
+    repeaterCount: result.repeaterCount,
+    longestPacketDistance: result.longestPacketDistance,
+    longestPacketDistanceSource: result.longestPacketDistanceSource,
+    distanceUnit: result.distanceUnit,
+  };
+}
+
+// Epoch milliseconds or an ISO date. NaN for anything else.
+function queryTime(value, fallback) {
+  if (value === undefined) {
+    return fallback;
+  }
+  const text = String(value).trim();
+  return /^\d+$/.test(text) ? Number(text) : Date.parse(text);
+}
+
+app.get('/api/sessions', sessionsAccess, (request, response) => {
+  const now = Date.now();
+  const until = queryTime(request.query.until, now);
+  const code = String(request.query.code || '').trim().toUpperCase();
+  // A code is looked up across everything retained unless a range is given.
+  const since = queryTime(request.query.since, code ? 0 : until - SESSIONS_DEFAULT_WINDOW_MS);
+  const limit = request.query.limit === undefined ? SESSIONS_PAGE_DEFAULT : Number(request.query.limit);
+  const heard = request.query.heard;
+  if (!Number.isFinite(since) || !Number.isFinite(until) || since > until) {
+    response.status(400).json({ error: 'invalid_time_range' });
+    return;
+  }
+  if (!Number.isInteger(limit) || limit < 1 || limit > SESSIONS_PAGE_MAX) {
+    response.status(400).json({ error: 'invalid_limit', max: SESSIONS_PAGE_MAX });
+    return;
+  }
+  if (heard !== undefined && heard !== 'true' && heard !== 'false') {
+    response.status(400).json({ error: 'invalid_heard' });
+    return;
+  }
+  // Position is creation time then ID, so a page never skips or repeats a result
+  // when older ones expire between requests.
+  const position = (session) => `${String(session.createdAt).padStart(15, '0')}:${session.id}`;
+  const after = String(request.query.after || '');
+  const matching = [...sessions.values()]
+    .filter((session) => isRetainedSession(session, now) && session.createdAt >= since && session.createdAt <= until)
+    .filter((session) => !code || session.code === code)
+    .filter((session) => heard === undefined || (session.matchedAt > 0) === (heard === 'true'))
+    .map((session) => ({ session, at: position(session) }))
+    .sort((left, right) => (left.at < right.at ? -1 : 1));
+  const remaining = matching.filter((entry) => entry.at > after);
+  const page = remaining.slice(0, limit);
+  response.json({
+    serverTime: now,
+    version: APP_VERSION,
+    since,
+    until,
+    total: matching.length,
+    next: remaining.length > page.length ? page[page.length - 1].at : null,
+    sessions: page.map((entry) => sessionWithScore(entry.session, request)),
+  });
 });
 
 function sendApp(request, response) {

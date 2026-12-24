@@ -3682,6 +3682,16 @@ body[data-ui-theme="light"] .additional-info[open] > .additional-info__summary {
   text-align: left;
 }
 
+/* Beside the ring a note would take the stats' column and push them below,
+   so on desktop each gets its own full-width row under both. On a phone the
+   card is one column and they stay between the ring and the stats. */
+@media (min-width: 721px) {
+  .health-pocket__content .health-note {
+    grid-column: 1 / -1;
+    order: 1;
+  }
+}
+
 /* MeshCore scope lines (bayarea.17). Names can be long and unbroken, and keep the case
    they were configured with, so only the label is set in the small-note capitals. */
 .receipt-scope,

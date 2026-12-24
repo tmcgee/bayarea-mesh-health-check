@@ -104,7 +104,7 @@ function mapBootstrap(observerDirectory, cartoBasemapKey = 'test-carto-key', { e
       eyebrow: 'MeshCore Observer Coverage',
       headline: 'Check your mesh reach.',
       description: 'Generate a test code, send it to the configured channel, and watch observer coverage build in real time.',
-      version: '1.4.2+upstream.1.3.8',
+      version: '1.5.0+upstream.1.3.8',
       repoUrl: 'https://github.com/tmcgee/bayarea-mesh-health-check',
       changesUrl: 'https://github.com/tmcgee/bayarea-mesh-health-check/blob/main/CHANGES.md',
       map: mapTiles(cartoBasemapKey),
@@ -2315,12 +2315,27 @@ test('hero lede stays one text flow with the channel chip inline', async ({ page
     const layout = await lede.evaluate((el) => ({
       display: getComputedStyle(el).display,
       chipDisplay: getComputedStyle(el.querySelector('#hero-channel')).display,
-      spanTops: [...el.children].map((child) => child.getBoundingClientRect().top),
+      // First and last line box of each part of the sentence.
+      parts: [...el.children].map((child) => {
+        const rects = [...child.getClientRects()].map(({ left, right, top, bottom }) => ({ left, right, top, bottom }));
+        return { first: rects[0], last: rects.at(-1) };
+      }),
     }));
     expect(layout.display).toBe('block');
     expect(layout.chipDisplay).toBe('inline');
-    // Columns would put each span at the same top offset; a text flow does not.
-    expect(new Set(layout.spanTops).size).toBeGreaterThan(1);
+    // Each part starts where the previous one ends: beside it with at most a word
+    // space between, or on the next line. Holds however the font wraps the text.
+    expect(layout.parts.length).toBeGreaterThan(1);
+    layout.parts.slice(1).forEach(({ first }, i) => {
+      const { last } = layout.parts[i];
+      const sameLine = first.top < last.bottom - 2 && first.bottom > last.top + 2;
+      if (sameLine) {
+        expect(Math.abs(first.left - last.right)).toBeLessThan(12);
+      } else {
+        expect(first.top).toBeGreaterThan(last.top);
+        expect(first.top - last.bottom).toBeLessThan(last.bottom - last.top);
+      }
+    });
 
     // No space before the comma that resumes the sentence after the chip, which
     // also denies the browser a break that would start a line with a comma.
@@ -2475,7 +2490,7 @@ test('footer entries break between items, never inside one', async ({ page }) =>
   await expect(page.locator('#site-version-note')).toHaveAttribute('href', 'https://github.com/tmcgee/bayarea-mesh-health-check/blob/main/CHANGES.md');
   await expect(page.locator('#repo-note-link')).toHaveAttribute('href', 'https://github.com/tmcgee/bayarea-mesh-health-check');
   await expect(page.locator('#upstream-note-link')).toHaveCount(0);
-  await expect(page.locator('#site-version-note')).toHaveText('Version: v1.4.2+upstream.1.3.8');
+  await expect(page.locator('#site-version-note')).toHaveText('Version: v1.5.0+upstream.1.3.8');
   await expect(page.locator('#site-version-note')).toHaveAttribute('title', 'Based on yellowcooln/meshcore-health-check v1.3.8 (MIT)');
 
   const tops = [];
@@ -3602,4 +3617,22 @@ test('Three Easy Steps links the explainer video in a new tab, on desktop and ph
   await expect(link).toBeVisible();
   const phoneBox = await link.boundingBox();
   expect(phoneBox.x + phoneBox.width).toBeLessThanOrEqual(360);
+});
+
+test('app page explains a result sent with 1-byte path IDs', async ({ page }) => {
+  const target = mapObserver(MAP_TEST_KEYS.target, 'Target Observer', 42.3601, -71.0589, 'BOS');
+  const now = Date.now();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    sessionStorage.setItem('mesh-health-check-session-id', 'map-session');
+    sessionStorage.setItem('mesh-health-check-session-history', JSON.stringify(['map-session']));
+  });
+  await openMockMapSession(page, [target], [target], 'test-carto-key', {
+    path: '/app',
+    seenKeys: [target.key],
+    receipts: [pathReceipt(target, [{ hash: '24' }, { hash: '11', label: target.label, key: target.key, lat: 42.36, lon: -71.06 }], now - 5000)],
+    session: { matchedAt: now - 5000, useCount: 1, observedCount: 1, expectedCount: 1, healthPercent: 100, healthLabel: 'VERY HEALTHY' },
+  });
+  await expect(page.locator('#path-id-note')).toHaveText("Sent with 1-byte path IDs, the MeshCore default. Many repeaters share the same ID, so most can't be named or mapped. The score is not affected.");
+  await expect(page.locator('#path-id-note')).toBeVisible();
 });

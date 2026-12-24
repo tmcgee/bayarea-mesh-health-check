@@ -24,7 +24,7 @@ function shareBootstrap(cartoBasemapKey = 'test-carto-key', { explainerVideoUrl 
       eyebrow: 'MeshCore Observer Coverage',
       headline: 'Check your mesh reach.',
       description: 'Generate a test code, send it to the configured channel, and watch observer coverage build in real time.',
-      version: '1.4.2+upstream.1.3.8',
+      version: '1.5.0+upstream.1.3.8',
       repoUrl: 'https://github.com/tmcgee/bayarea-mesh-health-check',
       changesUrl: 'https://github.com/tmcgee/bayarea-mesh-health-check/blob/main/CHANGES.md',
       explainerVideoUrl,
@@ -486,4 +486,59 @@ test('share page words the explainer link for a newcomer, under Run Your Own Che
   expect(desktopBox.y).toBeGreaterThanOrEqual(ledeBottom - 1);
   const fits = await link.evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
   expect(fits).toBe(true);
+});
+
+const PATH_ID_NOTE = "Sent with 1-byte path IDs, the MeshCore default. Many repeaters share the same ID, so most can't be named or mapped. The score is not affected.";
+
+for (const { name, paths, shown } of [
+  { name: '1-byte repeater hops', paths: [['24', '95', 'AF'], ['24', 'AF']], shown: true },
+  { name: '2-byte repeater hops', paths: [['2401', '9502', 'AF07']], shown: false },
+  { name: 'mixed widths', paths: [['24', 'AF'], ['2401', 'AF07']], shown: false },
+  { name: 'no repeater hop', paths: [['AF']], shown: false },
+  { name: 'no recorded path', paths: [[]], shown: false },
+]) {
+  test(`share page path ID note, ${name}: ${shown ? 'shown' : 'hidden'}`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const base = heardSession();
+    const session = { ...base, receipts: paths.map((path) => ({ ...base.receipts[0], path })) };
+    await mockShareRoutes(page, { session });
+    await page.goto('/share/share-session');
+    await expect(page.locator('#health-label')).toHaveText('FAIR', { timeout: 10000 });
+    const note = page.locator('#path-id-note');
+    if (!shown) {
+      await expect(note).toBeHidden();
+      return;
+    }
+    await expect(note).toBeVisible();
+    await expect(note).toHaveText(PATH_ID_NOTE);
+    const box = await note.boundingBox();
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+  });
+}
+
+test('share page notes sit under the ring and stats on desktop', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const base = heardSession();
+  await mockShareRoutes(page, {
+    session: {
+      ...base,
+      receipts: [{ ...base.receipts[0], path: ['24', 'AF'] }],
+      extraReach: { observers: [{ key: 'EXTRA1', area: 'Reno' }] },
+    },
+  });
+  await page.goto('/share/share-session');
+  await expect(page.locator('#path-id-note')).toBeVisible({ timeout: 10000 });
+  await expect(page.locator('#extra-reach-note')).toBeVisible();
+  // The third note never shows with a graded result; reveal it for its layout.
+  await page.locator('#health-note').evaluate((el) => {
+    el.textContent = 'Not rated: this code cannot be scored.';
+    el.classList.remove('hidden');
+  });
+  const ring = await page.locator('.score-ring').boundingBox();
+  const stats = await page.locator('.health-pocket .health-pocket__stats').first().boundingBox();
+  expect(stats.x).toBeGreaterThan(ring.x + ring.width - 1);
+  for (const id of ['#health-note', '#extra-reach-note', '#path-id-note']) {
+    const note = await page.locator(id).boundingBox();
+    expect(note.y, id).toBeGreaterThanOrEqual(stats.y + stats.height);
+  }
 });
