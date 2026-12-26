@@ -112,7 +112,9 @@ metric falls back to the farthest pair of receipt observers with coordinates.
 When known observer anchors appear on both sides of unknown or no-coordinate
 hops, the app still estimates that gap and marks it as estimated. Receipt cards
 show path distance when available and fall back to observer-span distance when
-only receipt observer coordinates are available.
+only receipt observer coordinates are available. When a check closes, the matched
+nodes and their positions are saved with it, so a finished result keeps its
+distances if a node later moves or its ID becomes ambiguous.
 
 ## Regions
 

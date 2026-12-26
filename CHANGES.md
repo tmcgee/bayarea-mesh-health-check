@@ -7,6 +7,19 @@ patch fixes. Releases before 1.0.0 were `1.3.8+bayarea.1` to `1.3.8+bayarea.22`:
 upstream `v1.3.8` plus a Bay Area build counter. Sections named `vX.Y.Z` alone are
 upstream's own releases.
 
+## v1.5.1+upstream.1.3.8
+
+- A finished check keeps its distance. Until now the app page, the share page
+  and `GET /api/sessions` measured a result again on every read, so its Longest
+  Packet could change days later when a repeater moved or a newly heard one
+  shared its short path ID. When a check closes, the repeaters its paths matched
+  and their positions are now saved with it (`savedPositions` in the results
+  file; `GET /api/sessions` returns the distance, not the positions). The total,
+  the legs and the path map all use them. Repeater names still follow renames.
+  The distance still grows while the check is open. Results from before this
+  release are saved with the figures they have the first time the app starts
+  on it.
+
 ## v1.5.0+upstream.1.3.8
 
 - Private, read-only access to stored sessions, off unless `SESSIONS_TOKEN` is

@@ -1757,6 +1757,7 @@ function serializeSessionRecord(session) {
     expectedObserverSource: String(session.expectedObserverSource || ''),
     liveListEmptyAtCreation: Boolean(session.liveListEmptyAtCreation),
     liveListSettleAt: Number(session.liveListSettleAt) || 0,
+    savedPositions: sanitizeSavedPositions(session.savedPositions),
     receipts: [...(session.receipts?.values() || [])].map((receipt) => ({
       observerKey: normalizeKey(receipt.observerKey),
       observerHash: String(receipt.observerHash || '').trim().toUpperCase(),
@@ -1881,6 +1882,7 @@ function restoreSessionRecord(rawSession) {
     expectedObserverSource: String(rawSession.expectedObserverSource || ''),
     liveListEmptyAtCreation: Boolean(rawSession.liveListEmptyAtCreation),
     liveListSettleAt: Number(rawSession.liveListSettleAt) || 0,
+    savedPositions: sanitizeSavedPositions(rawSession.savedPositions),
     receipts,
   };
 }
@@ -2652,7 +2654,14 @@ function loadRetainedSessions() {
       }
     }
   }
-  if (dropped) {
+  // After every session is restored, so the directory is as complete as it gets.
+  // Covers a check that closed while the app was down, and results written before
+  // positions were saved: those keep the figures they have at this start.
+  let saved = false;
+  for (const session of sessions.values()) {
+    saved = savePositionsAtClose(session) || saved;
+  }
+  if (dropped || saved) {
     scheduleResultsWrite();
   }
 }
@@ -3657,6 +3666,94 @@ function observerForPathHop(hop, terminalObserverKey = '') {
   return matches.length === 1 ? matches[0] : null;
 }
 
+// Which node each path hop matched, and where that node was, taken once when a
+// check closes. Without it a finished result is measured again on every read, so
+// its distance moves when a node reports a new position or when a newly heard one
+// makes a short path ID ambiguous. Positions are kept rather than a total so the
+// headline, the legs and the path map always agree. Hops are keyed by the ID as
+// sent; a missing hop matched nothing, or several nodes, and stays that way.
+function savePositionsAtClose(session) {
+  if (session.status !== 'expired' || session.savedPositions || session.receipts.size === 0) {
+    return false;
+  }
+  const hops = {};
+  const nodes = {};
+  const checked = new Set();
+  const keep = (node) => {
+    nodes[node.key] = { name: node.name || '', lat: node.lat ?? null, lon: node.lon ?? null };
+  };
+  for (const report of session.receipts.values()) {
+    const observer = observerState.get(normalizeKey(report.observerKey));
+    if (observer) {
+      keep(observer);
+    }
+    for (const rawHop of report.path || []) {
+      const hop = normalizePathHop(rawHop);
+      if (!hop || checked.has(hop)) {
+        continue;
+      }
+      checked.add(hop);
+      // No terminal key: a receiving observer's own hop is matched by its key on
+      // read, and must not claim the same ID on another receipt's path.
+      const node = observerForPathHop(hop);
+      if (node) {
+        hops[hop] = node.key;
+        keep(node);
+      }
+    }
+  }
+  session.savedPositions = { hops, nodes };
+  return true;
+}
+
+function sanitizeSavedPositions(raw) {
+  if (!raw || typeof raw !== 'object' || !raw.nodes || typeof raw.nodes !== 'object') {
+    return null;
+  }
+  const nodes = {};
+  for (const [rawKey, value] of Object.entries(raw.nodes)) {
+    const key = normalizeKey(rawKey);
+    if (key && value && typeof value === 'object') {
+      nodes[key] = {
+        name: String(value.name || '').trim(),
+        lat: normalizeCoordinate(value.lat, 'lat'),
+        lon: normalizeCoordinate(value.lon, 'lon'),
+      };
+    }
+  }
+  const hops = {};
+  for (const [rawHop, rawKey] of Object.entries(raw.hops || {})) {
+    const hop = normalizePathHop(rawHop);
+    const key = normalizeKey(rawKey);
+    if (hop && nodes[key]) {
+      hops[hop] = key;
+    }
+  }
+  return { hops, nodes };
+}
+
+// The node as it was when the check closed, under its current name. Null when the
+// closed check had no match, never the live match.
+function savedNode(savedPositions, key) {
+  const node = key ? savedPositions.nodes[key] : null;
+  return node ? { key, name: observerState.get(key)?.name || node.name, lat: node.lat, lon: node.lon } : null;
+}
+
+function nodeForPathHop(hop, terminalObserverKey, savedPositions) {
+  if (!savedPositions) {
+    return observerForPathHop(hop, terminalObserverKey);
+  }
+  const normalizedHop = normalizePathHop(hop);
+  if (!normalizedHop) {
+    return null;
+  }
+  const terminalKey = normalizeKey(terminalObserverKey);
+  return savedNode(
+    savedPositions,
+    terminalKey && terminalKey.startsWith(normalizedHop) ? terminalKey : savedPositions.hops[normalizedHop],
+  );
+}
+
 function distanceKmBetween(left, right) {
   if (
     left?.lat == null || left?.lon == null ||
@@ -3694,13 +3791,13 @@ function formatDistance(value) {
 // hash unambiguously identifies a known node. Serialized so every view - card,
 // drawer, share page - names the same repeaters instead of each one re-deriving
 // them from bare hashes, or showing the hash alone.
-function receiptPathHops(report) {
+function receiptPathHops(report, savedPositions = null) {
   const path = Array.isArray(report?.path)
     ? report.path.map(normalizePathHop).filter(Boolean)
     : [];
   const terminalKey = normalizeKey(report?.observerKey);
   return path.map((hop, index) => {
-    const observer = observerForPathHop(hop, report?.observerKey);
+    const observer = nodeForPathHop(hop, report?.observerKey, savedPositions);
     const isTerminal = index === path.length - 1 && Boolean(terminalKey) && terminalKey.startsWith(hop);
     return {
       hash: hop,
@@ -3724,7 +3821,7 @@ function receiptPathHops(report) {
   });
 }
 
-function receiptDistanceEstimate(report) {
+function receiptDistanceEstimate(report, savedPositions = null) {
   const path = Array.isArray(report?.path)
     ? report.path.map(normalizePathHop).filter(Boolean)
     : [];
@@ -3732,7 +3829,7 @@ function receiptDistanceEstimate(report) {
     .map((hop, index) => ({
       hop,
       index,
-      observer: observerForPathHop(hop, report.observerKey),
+      observer: nodeForPathHop(hop, report.observerKey, savedPositions),
       hasLocation: false,
     }))
     .map((entry) => ({
@@ -3857,10 +3954,12 @@ function receiptDistanceEstimate(report) {
   };
 }
 
-function observerSpanDistanceEstimate(reports) {
+function observerSpanDistanceEstimate(reports, savedPositions = null) {
   const locatedReceipts = reports
     .map((report) => {
-      const observer = observerState.get(report.observerKey);
+      const observer = savedPositions
+        ? savedNode(savedPositions, report.observerKey)
+        : observerState.get(report.observerKey);
       return observer?.lat != null && observer?.lon != null
         ? { report, observer }
         : null;
@@ -3889,11 +3988,13 @@ function observerSpanDistanceEstimate(reports) {
 }
 
 function serializeSession(session, request = null) {
+  // Null while the check is open: the distance grows as reports arrive.
+  const savedPositions = session.savedPositions || null;
   const allReports = [...session.receipts.values()]
     .sort((left, right) => left.firstSeenAt - right.firstSeenAt)
     .map((report) => {
       const observer = observerState.get(report.observerKey);
-      const distanceEstimate = receiptDistanceEstimate(report);
+      const distanceEstimate = receiptDistanceEstimate(report, savedPositions);
       return {
         observerKey: report.observerKey,
         // Recomputed at serialize time, like serializeObserver, so a receipt
@@ -3923,7 +4024,7 @@ function serializeSession(session, request = null) {
         snr: report.snr,
         duration: report.duration,
         path: report.path,
-        pathHops: receiptPathHops(report),
+        pathHops: receiptPathHops(report, savedPositions),
         pathDistance: distanceEstimate.distance,
         pathDistanceText: distanceEstimate.distanceText,
         pathDistanceSegments: distanceEstimate.segments,
@@ -3960,7 +4061,7 @@ function serializeSession(session, request = null) {
     report.displayDistanceText = '';
     report.displayDistanceSource = '';
     report.displayDistanceLabel = '';
-    const hops = receiptPathHops(report);
+    const hops = receiptPathHops(report, savedPositions);
     const unlocated = hops.filter((hop) => !hop.hasLocation).length;
     if (report.viaBridge && report.bridgeHopIndex == null) {
       report.pathDistanceNote = 'Heard via a bridge, and the bridge leg is not known, so distance is not estimated.';
@@ -4062,7 +4163,7 @@ function serializeSession(session, request = null) {
     .reduce((max, value) => Math.max(max, value), 0);
   const observerSpanDistance = longestPacketDistance > 0
     ? null
-    : observerSpanDistanceEstimate(reports);
+    : observerSpanDistanceEstimate(reports, savedPositions);
   const bestDistance = longestPacketDistance > 0
     ? longestPacketDistance
     : Number(observerSpanDistance?.distance || 0);
@@ -4678,6 +4779,7 @@ function pruneState() {
   for (const session of sessions.values()) {
     if (session.status !== 'expired' && now >= session.expiresAt) {
       session.status = 'expired';
+      savePositionsAtClose(session);
       unlinkSessionHashes(session, false);
       changed = true;
     }
@@ -5335,8 +5437,11 @@ const sessionsAccess = [rateLimit('sessions-read', SESSIONS_READ_RATE_MAX, SESSI
 // read and never stored.
 function sessionWithScore(session, request) {
   const result = serializeSession(session, request);
+  // The distance below already comes from the saved positions, which would add
+  // more than half again to a page of results.
+  const { savedPositions, ...record } = serializeSessionRecord(session);
   return {
-    ...serializeSessionRecord(session),
+    ...record,
     score: {
       heard: result.observedCount,
       expected: result.expectedCount,
@@ -5664,7 +5769,7 @@ export function resetTestState() {
   liveListRefillStartedAt = 0;
 }
 
-export { flushScheduledWrites, rebuildPendingLiveLists };
+export { flushScheduledWrites, pruneState, rebuildPendingLiveLists };
 
 export function ingestMqttMessage(topic, payload) {
   const parts = String(topic || '').split('/');
