@@ -5433,15 +5433,31 @@ function requireSessionsToken(request, response, next) {
 
 const sessionsAccess = [rateLimit('sessions-read', SESSIONS_READ_RATE_MAX, SESSIONS_READ_RATE_WINDOW_MS), requireSessionsToken];
 
-// The stored record plus the score the result page shows, which is worked out on
-// read and never stored.
+// The observers a result page lists, heard or not, with the details the page takes
+// from the live directory, so a copy of the session can show them after they change
+// or go quiet. One that heard a closed check keeps the name and position saved then.
+function sessionObserverDetails(session, result) {
+  const keys = dedupe([...result.expectedObservers, ...result.extraReach.observers].map((observer) => observer.key));
+  return keys.map((key) => {
+    const observer = observerState.get(key);
+    const node = session.savedPositions?.nodes[key] || observer;
+    return {
+      key,
+      name: node?.name || '',
+      lat: node?.lat ?? null,
+      lon: node?.lon ?? null,
+      hashBytes: observerHashBytes(key),
+      hashBytesConfirmed: observerHashBytesConfirmed(key),
+      extraReachLabel: result.extraReach.observers.find((entry) => entry.key === key)?.area ?? null,
+    };
+  });
+}
+
+// The stored record plus what the result page works out on read and never stores.
 function sessionWithScore(session, request) {
   const result = serializeSession(session, request);
-  // The distance below already comes from the saved positions, which would add
-  // more than half again to a page of results.
-  const { savedPositions, ...record } = serializeSessionRecord(session);
   return {
-    ...record,
+    ...serializeSessionRecord(session),
     score: {
       heard: result.observedCount,
       expected: result.expectedCount,
@@ -5449,8 +5465,10 @@ function sessionWithScore(session, request) {
       measured: result.healthMeasured,
       rated: result.healthRated,
       unratedReason: result.healthUnratedReason,
+      regionCoverage: result.regionCoverage,
       scopes: result.scopeScores,
     },
+    observerDetails: sessionObserverDetails(session, result),
     expectedKeys: result.expectedObservers.map((observer) => observer.key),
     extraReachKeys: result.extraReach.observers.map((observer) => observer.key),
     repeaterCount: result.repeaterCount,

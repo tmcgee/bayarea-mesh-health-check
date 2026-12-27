@@ -7,6 +7,16 @@ patch fixes. Releases before 1.0.0 were `1.3.8+bayarea.1` to `1.3.8+bayarea.22`:
 upstream `v1.3.8` plus a Bay Area build counter. Sections named `vX.Y.Z` alone are
 upstream's own releases.
 
+## v1.5.2+upstream.1.3.8
+
+- `GET /api/sessions` now returns everything a result page shows, so a copy of a
+  finished check stays complete after the app deletes it. New on each session:
+  `savedPositions` (the repeaters its paths matched and where they were when it
+  closed, `null` while it is open), `observerDetails` (name, position, path ID
+  width and extra-reach area of every observer the page lists, heard or not) and
+  `score.regionCoverage` (Regions Reached for All). Pages of results are larger.
+  The app page, the share page, the results file and `.env` are unchanged.
+
 ## v1.5.1+upstream.1.3.8
 
 - A finished check keeps its distance. Until now the app page, the share page

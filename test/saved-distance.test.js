@@ -124,7 +124,31 @@ test('the distance is live while a check is open and fixed once it closes', asyn
   assert.deepEqual(drawn(later), drawn(closed));
   const row = await listed(created.code);
   assert.equal(row.longestPacketDistance, closed.longestPacketDistance, 'the sessions route agrees with the page');
-  assert.equal('savedPositions' in row, false, 'the positions stay out of the list');
+  assert.deepEqual(row.savedPositions.hops, { '2F03': FIRST.key, E945: SECOND.key, EA54: OBSERVER.key, A8DB: FAR.key });
+  const at = ({ lat, lon }) => [lat, lon];
+  assert.deepEqual(at(row.savedPositions.nodes[SECOND.key]), at(SECOND), 'where it was at close, not where it moved');
+  assert.deepEqual(at(row.observerDetails.find((observer) => observer.key === OBSERVER.key)), at(OBSERVER));
+});
+
+test('the sessions route describes every observer the page lists', async () => {
+  const created = await createSession();
+  hear(OBSERVER, { message: created.code, messageHash: 'AA00000000000007', timestamp: 1795413157, path: ['2F03', 'EA54'] });
+  assert.equal((await listed(created.code)).savedPositions, null, 'nothing is saved while the check is open');
+  closeChecks();
+  place(app, { ...OBSERVER, name: 'Observer Renamed', lon: 9 });
+  const page = await get(created.id);
+  const row = await listed(created.code);
+  assert.deepEqual(row.score.regionCoverage, page.regionCoverage);
+  assert.deepEqual(row.observerDetails.map((observer) => observer.key), page.expectedObservers.map((observer) => observer.key));
+  assert.ok(page.expectedObservers.some((observer) => !observer.seen), 'the page lists an observer that missed it');
+  for (const observer of page.expectedObservers) {
+    const details = row.observerDetails.find((entry) => entry.key === observer.key);
+    assert.deepEqual([details.hashBytes, details.hashBytesConfirmed], [observer.hashBytes, observer.hashBytesConfirmed]);
+    assert.equal(details.extraReachLabel, null);
+  }
+  const details = (node) => row.observerDetails.find((entry) => entry.key === node.key);
+  assert.deepEqual([details(OBSERVER).name, details(OBSERVER).lon], ['Observer', 2], 'heard it: as saved at close');
+  assert.deepEqual([details(FAR).name, details(FAR).lon], ['Far Observer', 3], 'missed it: as it is now');
 });
 
 test('an open check still follows live positions', async () => {
