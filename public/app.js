@@ -32,6 +32,7 @@ const ui = {
   regionCoverage: document.querySelector('#region-coverage'),
   healthNote: document.querySelector('#health-note'),
   extraReachNote: document.querySelector('#extra-reach-note'),
+  feedOutageNote: document.querySelector('#feed-outage-note'),
   pathIdNote: document.querySelector('#path-id-note'),
   healthScope: document.querySelector('#health-scope'),
   regionCoverageCard: document.querySelector('#region-coverage-card'),
@@ -440,7 +441,9 @@ function renderHealthNote(score, healthMeasured, healthRated) {
   const target = Number(score?.expectedCount) || 0;
   const minimum = Number(score?.minScoringSet) || 3;
   const where = score?.scopeLabel ? ` in ${score.scopeLabel}` : '';
-  if (score?.healthUnratedReason === 'live-list-loading') {
+  if (score?.healthUnratedReason === 'feeds-down') {
+    ui.healthNote.textContent = 'The observer feeds were down when this was sent, so there is no percentage. This is who heard it.';
+  } else if (score?.healthUnratedReason === 'live-list-loading') {
     ui.healthNote.textContent = 'The app just reconnected and is still loading the list of live observers. The score appears within about 2 minutes; until then this is who heard it.';
   } else if (score?.healthUnratedReason === 'live-list-empty') {
     ui.healthNote.textContent = 'No observers were live when this code was made, and the list could not be loaded afterwards, so there is no percentage. This is who heard it.';
@@ -452,6 +455,28 @@ function renderHealthNote(score, healthMeasured, healthRated) {
     ui.healthNote.textContent = 'Not rated: this code cannot be scored.';
   }
   ui.healthNote.classList.remove('hidden');
+}
+
+// One feed was down when the message went out, so the observers only it carries
+// could not report and are left out of the score. With every feed down there is
+// no score, and renderHealthNote says so instead.
+function renderFeedOutageNote(session) {
+  if (!ui.feedOutageNote) {
+    return;
+  }
+  const outage = session?.feedOutage;
+  const names = Array.isArray(outage?.down) ? outage.down : [];
+  const count = Array.isArray(outage?.observers) ? outage.observers.length : 0;
+  const show = names.length > 0 && !outage.all && (count > 0 || Boolean(outage.absent));
+  const listed = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join('');
+  const feeds = `The ${listed} ${names.length === 1 ? 'feed was' : 'feeds were'} down when this was sent`;
+  // No count when the feed had been down so long that its observers were already
+  // off the live list.
+  const effect = count > 0
+    ? `${count} observer${count === 1 ? " isn't" : "s aren't"} scored`
+    : `${names.length === 1 ? 'its' : 'their'} observers aren't scored`;
+  ui.feedOutageNote.textContent = show ? `${feeds}, so ${effect}.` : '';
+  ui.feedOutageNote.classList.toggle('hidden', !show);
 }
 
 // Heard beyond the scored area. Stated beside the score, not in it, and the same
@@ -786,6 +811,27 @@ function receiptSignalScore(receipt) {
   return Math.round(components.reduce((sum, value) => sum + value, 0) / components.length);
 }
 
+// With FEED_HEALTH_URL set the pill covers the feeds behind the broker as well.
+// feedStatus is null when it is blank, and the pill is then the broker only.
+function renderMqttPill(mqtt) {
+  const status = mqtt.connected ? mqtt.feedStatus : null;
+  const feeds = Array.isArray(status?.feeds) ? status.feeds : [];
+  const down = feeds.filter((feed) => feed.up === false).length;
+  const text = {
+    partial: `${down} of ${feeds.length} feeds down`,
+    down: 'Feeds down',
+    unknown: 'Feed status unknown',
+  }[status?.state];
+  ui.mqttPill.textContent = text || (mqtt.connected ? 'MQTT online' : 'MQTT offline');
+  ui.mqttPill.classList.toggle('online', Boolean(mqtt.connected) && !text);
+  if (feeds.length > 0) {
+    const word = (feed) => (feed.up == null ? 'unknown' : (feed.up ? 'up' : 'down'));
+    ui.mqttPill.title = feeds.map((feed) => `${feed.label}: ${word(feed)}`).join(', ');
+  } else {
+    ui.mqttPill.removeAttribute('title');
+  }
+}
+
 function transportSummary(snapshot) {
   const activeCount = Number(snapshot?.observerStats?.activeCount || 0);
   const windowSeconds = Number(snapshot?.observerStats?.windowSeconds || 0);
@@ -799,11 +845,12 @@ function transportSummary(snapshot) {
     const packetCount = Number(observer?.packetCount || 0);
     return clamp((packetCount / maxPacketCount) * 100, 10, 100);
   });
-  const stateLabel = snapshot?.mqtt?.connected ? 'Live' : (isSharePage() ? 'Shared' : 'Offline');
+  const live = Boolean(snapshot?.mqtt?.connected) && snapshot.mqtt.feedStatus?.state !== 'down';
+  const stateLabel = live ? 'Live' : (isSharePage() ? 'Shared' : 'Offline');
   return {
     stateLabel,
     tone: directory.length > 0
-      ? (snapshot?.mqtt?.connected ? 'good' : (isSharePage() ? 'warning' : 'warning'))
+      ? (live ? 'good' : (isSharePage() ? 'warning' : 'warning'))
       : 'neutral',
     activityBars,
     density: `${activeCount} / ${configuredCount || 0}`,
@@ -1121,7 +1168,7 @@ function heardByText(count) {
 }
 
 function liveListUnscored(entry) {
-  return entry?.healthUnratedReason === 'live-list-loading' || entry?.healthUnratedReason === 'live-list-empty';
+  return ['live-list-loading', 'live-list-empty', 'feeds-down'].includes(entry?.healthUnratedReason);
 }
 
 function scoreCountText(entry) {
@@ -2207,6 +2254,14 @@ function mergedObserverRoster(session) {
       .map((observer) => [observer.key, observer]),
   );
 
+  // Left out of the score because their only feed was down, whether or not they
+  // heard it. The server says which, since they are not in the scoring set.
+  const feedDown = new Map(
+    (Array.isArray(session?.feedOutage?.observers) ? session.feedOutage.observers : [])
+      .filter((observer) => observer?.key)
+      .map((observer) => [observer.key, observer]),
+  );
+
   // A quiet extra-reach observer is left out: it was never expected to hear the
   // code, so a card saying it did not is noise. One that heard is listed.
   const merged = new Map(selectableObservers()
@@ -2228,6 +2283,12 @@ function mergedObserverRoster(session) {
     }
   }
 
+  for (const [key, observer] of feedDown) {
+    if (!merged.has(key)) {
+      merged.set(key, { ...fallbackObserverRecord(key), label: observer.label });
+    }
+  }
+
   // Scored observers first so the target reads as one block, then anything known
   // but not currently being scored. Nothing is dropped for being quiet.
   const all = [...merged.values()].sort((left, right) => {
@@ -2237,15 +2298,21 @@ function mergedObserverRoster(session) {
     }
     return observerDisplayLabel(left).localeCompare(observerDisplayLabel(right));
   });
-  return { all, targeted, seenByKey, extraHeard };
+  return { all, targeted, seenByKey, extraHeard, feedDown };
 }
 
 const UNSCORED_EXPLANATION = 'Not scored: these observers were not active when this test started, so they do not count toward its score.';
 const EXTRA_REACH_EXPLANATION = 'Heard outside area. These receipts do not count toward the score.';
 
-// Heard / extra reach / not heard / not scored, decided from the roster alone
+const FEED_DOWN_LABEL = 'Not scored: its feed was down';
+const HEARD_STATES = ['heard', 'extra', 'feed-heard'];
+
+// Heard / extra reach / feed down / not heard / not scored, decided from the roster alone
 // so both lists answer the question the same way.
-function observerHeardState(observer, targeted, seenByKey, extraHeard = new Map()) {
+function observerHeardState(observer, targeted, seenByKey, extraHeard = new Map(), feedDown = new Map()) {
+  if (feedDown.has(observer.key)) {
+    return feedDown.get(observer.key).heard ? 'feed-heard' : 'feed-quiet';
+  }
   if (!targeted.has(observer.key)) {
     return extraHeard.has(observer.key) ? 'extra' : 'unscored';
   }
@@ -2364,10 +2431,18 @@ function mapKnownObservers(session) {
           hasLocation: known.hasLocation,
         };
       });
+      const listed = new Set(expected.map((observer) => observer.key));
+      for (const { key, heard } of session?.feedOutage?.observers || []) {
+        if (heard && !listed.has(key) && directoryByKey.has(key)) {
+          source.push(directoryByKey.get(key));
+        }
+      }
     }
   }
   // Once a code has a scoring target, the map shows only that target plus any
-  // extra-reach observer that heard it. Observers that are not scored (not
+  // extra-reach observer that heard it, and any that heard it but is left out
+  // because its only feed was down. One left out that did not hear gets no
+  // marker: "not heard" would be a guess. Observers that are not scored (not
   // active when the code was made, or a quiet extra-reach one) stay in the list
   // but get no marker. With no session, or a live list still loading, there is
   // no target yet, so every located observer is shown.
@@ -2375,8 +2450,10 @@ function mapKnownObservers(session) {
     ? session.expectedObservers.filter((observer) => observer?.key).map((observer) => observer.key)
     : [];
   if (expectedKeys.length > 0) {
-    const { targeted, extraHeard } = mergedObserverRoster(session);
-    source = source.filter((observer) => targeted.has(observer.key) || extraHeard.has(observer.key));
+    const { targeted, extraHeard, feedDown } = mergedObserverRoster(session);
+    source = source
+      .filter((observer) => targeted.has(observer.key) || extraHeard.has(observer.key) || feedDown.get(observer.key)?.heard)
+      .map((observer) => (feedDown.has(observer.key) ? { ...observer, feedDown: true } : observer));
   }
   const seenKeys = new Set(
     Array.isArray(session?.receipts) ? session.receipts.map((receipt) => receipt.observerKey) : [],
@@ -3204,9 +3281,10 @@ function mapHeardFilter(session) {
   if (!session || (mode !== 'heard' && mode !== 'unheard')) {
     return null;
   }
-  const { all, targeted, seenByKey, extraHeard } = mergedObserverRoster(session);
+  const { all, targeted, seenByKey, extraHeard, feedDown } = mergedObserverRoster(session);
+  const heardStateOf = (observer) => observerHeardState(observer, targeted, seenByKey, extraHeard, feedDown);
   const heardKeys = new Set(all
-    .filter((observer) => ['heard', 'extra'].includes(observerHeardState(observer, targeted, seenByKey, extraHeard)))
+    .filter((observer) => HEARD_STATES.includes(heardStateOf(observer)))
     .map((observer) => observer.key));
   const heardInRegion = observersMatchingRegionFilter(all).filter((observer) => heardKeys.has(observer.key)).length;
   // Same rule as the list: with a result, Not heard is the check's misses only.
@@ -3216,7 +3294,7 @@ function mapHeardFilter(session) {
     heardInRegion,
     matches: (observer) => {
       if (mode === 'heard') return heardKeys.has(observer.key);
-      if (hasResult) return observerHeardState(observer, targeted, seenByKey, extraHeard) === 'unheard';
+      if (hasResult) return heardStateOf(observer) === 'unheard';
       return !heardKeys.has(observer.key);
     },
   };
@@ -3338,6 +3416,7 @@ function renderObserverMap(session) {
     const popupHtml = `
       <strong>${escapeHtml(observer.label)}</strong><br>
       ${seen ? 'Heard by this check' : 'Not heard by this check'}<br>
+      ${observer.feedDown ? `${FEED_DOWN_LABEL}<br>` : ''}
       ${escapeHtml(observer.hash || '--')} · ${escapeHtml(observer.shortKey)}
     `;
     if (marker.healthPopupHtml !== popupHtml) {
@@ -3868,9 +3947,9 @@ function renderReceipts(session) {
   // at all, and it means a row can no longer vanish because its observer fell
   // out of observerDirectory(): the roster row carries its own region.
   const receiptByKey = new Map(allReceipts.map((receipt) => [receipt.observerKey, receipt]));
-  const { all, targeted, seenByKey, extraHeard } = mergedObserverRoster(session);
-  const heardStateOf = (observer) => observerHeardState(observer, targeted, seenByKey, extraHeard);
-  const wasHeard = (observer) => ['heard', 'extra'].includes(heardStateOf(observer));
+  const { all, targeted, seenByKey, extraHeard, feedDown } = mergedObserverRoster(session);
+  const heardStateOf = (observer) => observerHeardState(observer, targeted, seenByKey, extraHeard, feedDown);
+  const wasHeard = (observer) => HEARD_STATES.includes(heardStateOf(observer));
 
   // Arrival order is a fact about the session, so it stays computed over every
   // receipt - a filtered view still says "2nd of 26", not "1st of 4".
@@ -3893,7 +3972,7 @@ function renderReceipts(session) {
     : counted.filter(wasHeard).length;
   renderReceiptHeardFilter(heardCount, counted.length - heardCount);
 
-  const groupRank = { heard: 0, extra: 1, unheard: 2, unscored: 3 };
+  const groupRank = { heard: 0, 'feed-heard': 1, extra: 2, unheard: 3, 'feed-quiet': 4, unscored: 5 };
   const rows = inRegion
     .filter((observer) => {
       if (state.receiptHeardFilter === 'heard') {
@@ -3915,7 +3994,7 @@ function renderReceipts(session) {
       if (byGroup !== 0) {
         return byGroup;
       }
-      if (leftState === 'heard' || leftState === 'extra') {
+      if (HEARD_STATES.includes(leftState)) {
         return (arrivals.byKey.get(left.key)?.order || 0) - (arrivals.byKey.get(right.key)?.order || 0);
       }
       return observerDisplayLabel(left).localeCompare(observerDisplayLabel(right));
@@ -3974,13 +4053,15 @@ function renderReceipts(session) {
     const card = document.createElement('article');
     card.className = `receipt-card${receipt ? '' : ' receipt-card--quiet'}`;
 
-    const statusTone = heardState === 'heard' || heardState === 'extra'
+    const statusTone = HEARD_STATES.includes(heardState)
       ? 'all'
       : (heardState === 'unheard' ? 'none' : 'unknown');
     const statusTitle = {
       heard: 'Heard by this check',
       extra: EXTRA_REACH_EXPLANATION,
       unheard: 'Not heard by this check',
+      'feed-heard': FEED_DOWN_LABEL,
+      'feed-quiet': FEED_DOWN_LABEL,
       unscored: UNSCORED_EXPLANATION,
     }[heardState];
     // Textual, not just a coloured dot, so the state is available to a screen
@@ -3990,7 +4071,9 @@ function renderReceipts(session) {
       ? orderLabel
       : heardState === 'extra'
         ? [orderLabel, 'Heard outside area'].filter(Boolean).join(' \u00b7 ')
-        : (heardState === 'unheard' ? 'Not heard' : 'Not scored');
+        : heardState === 'feed-heard' || heardState === 'feed-quiet'
+          ? [heardState === 'feed-heard' ? orderLabel : '', FEED_DOWN_LABEL].filter(Boolean).join(' \u00b7 ')
+          : (heardState === 'unheard' ? 'Not heard' : 'Not scored');
     // Prefer the receipt's own hash width where there is a receipt, so heard
     // cards render exactly as before; fall back to the roster otherwise.
     const labelText = receipt ? receipt.observerLabel : observerDisplayLabel(observer);
@@ -4030,7 +4113,7 @@ function renderReceipts(session) {
             }</div>`
             : ''}
         </div>
-        <div class="small-note receipt-state">${escapeHtml(stateLabel)}</div>
+        <div class="small-note receipt-state${feedDown.has(observer.key) ? ' receipt-state--feed-down' : ''}">${escapeHtml(stateLabel)}</div>
       </div>
     `;
 
@@ -4456,8 +4539,7 @@ function render() {
     ui.mqttPill.textContent = state.sharedSessionMissing ? 'Shared link expired' : 'Shared Result';
     ui.mqttPill.classList.remove('online');
   } else {
-    ui.mqttPill.textContent = snapshot.mqtt.connected ? 'MQTT online' : 'MQTT offline';
-    ui.mqttPill.classList.toggle('online', snapshot.mqtt.connected);
+    renderMqttPill(snapshot.mqtt);
   }
   ui.heroChannel.textContent = channelLabel;
   if (ui.sessionStepChannel) {
@@ -4588,6 +4670,7 @@ function render() {
   ui.healthPercent.innerHTML = healthScoreMarkup(score.healthPercent, healthMeasured && hasTarget);
   renderHealthScope(score);
   renderHealthNote(score, healthMeasured, healthRated);
+  renderFeedOutageNote(session);
   renderExtraReachNote(session);
   renderPathIdNote(session);
   // Until the test message is heard, these counters have no result to report.

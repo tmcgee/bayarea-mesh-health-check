@@ -7,6 +7,42 @@ patch fixes. Releases before 1.0.0 were `1.3.8+bayarea.1` to `1.3.8+bayarea.22`:
 upstream `v1.3.8` plus a Bay Area build counter. Sections named `vX.Y.Z` alone are
 upstream's own releases.
 
+## v1.6.0+upstream.1.3.8
+
+- The app can run on a relay that merges several MQTT feeds, such as SacMesh and
+  GoMesh, and score fairly when one of them drops. Set `FEED_HEALTH_URL` to the
+  relay's `/health` address. A feed that was down at any time from 30 seconds
+  before to 30 seconds after a message was first heard was down for that check:
+  - Observers that only that feed carries are left out of the score, whether or
+    not they heard it, because the ones that missed it cannot be told from the
+    ones that could not report. The ones that heard it stay on the list and the
+    map, marked "Not scored: its feed was down". Beside the score: "The SacMesh
+    feed was down when this was sent, so 46 observers aren't scored."
+  - With every feed down there is no percentage, only who heard it.
+  - Which feeds were down is saved with the check (`feedOutcome`) and does not
+    change later, except once while the code is open, if the relay finds out
+    late that a connected feed had been silent.
+  - Which feed carries an observer comes from the relay's `_relay.source` tag
+    over the last 24 hours, kept in the observer activity file. An observer with
+    no tag is never left out.
+- The MQTT label on the app page covers the feeds too: "MQTT online", "1 of 2
+  feeds down", "Feeds down" or "Feed status unknown". `/api/bootstrap` has the
+  same under `mqtt.feedStatus`. The share page's label is unchanged.
+- `FEED_LABELS` gives a feed its public name, such as `wcmesh=West Coast Mesh`.
+  GoMesh and SacMesh are built in; any other feed shows its relay name.
+- A packet that arrives without a message ID, as SacMesh packets do, now gets
+  the 16-character ID that CoreScope uses, worked out from the packet. The
+  app had used the decoder's 8-character ID, so the message packet link led
+  nowhere. A result saved with the short ID keeps it.
+- A packet ID sent as the full 64 characters, as two BD6E observers do, is cut to
+  the usual 16, so its message packet link works. Saved results get this too.
+- With `FEED_HEALTH_URL` blank, the default, or when it cannot be read, scores
+  are worked out exactly as in 1.5.2.
+- A stored (retained) status message updates an observer's name, code, frequency
+  and position but no longer makes it live. A relay sends every observer's last
+  stored status when the app connects, which would have put observers that had
+  been silent for days on the live list. This applies on any broker.
+
 ## v1.5.2+upstream.1.3.8
 
 - `GET /api/sessions` now returns everything a result page shows, so a copy of a

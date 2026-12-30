@@ -1984,6 +1984,18 @@ body.map-expanded .map-section {
   white-space: nowrap;
 }
 
+/* The feed-down label is too long to share a phone line with the observer's
+   name, so it wraps on a line of its own. */
+@media (max-width: 720px) {
+  .receipt-state--feed-down {
+    white-space: normal;
+  }
+
+  .receipt-card--quiet .receipt-head:has(.receipt-state--feed-down) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .receipt-title {
   margin: 0;
 }

@@ -232,6 +232,11 @@ defense. Private/internal deployments can disable it.
 ## Troubleshooting
 
 - `MQTT offline`: check broker settings and credentials in `.env`.
+- `1 of 2 feeds down` (the numbers vary) or `Feeds down`: the app is connected to
+  its relay, but the relay has lost the feeds named when you point at the label.
+  Check the relay.
+- `Feed status unknown`: `FEED_HEALTH_URL` cannot be read. Scores carry on
+  without feed tracking.
 - `WAITING` forever: verify the code was sent to the correct channel and that
   the packet reached MQTT.
 - Shared result unavailable: confirm `RESULTS_FILE` is under mounted `data/`

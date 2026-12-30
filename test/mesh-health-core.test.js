@@ -10,6 +10,7 @@ import {
   normalizeKey,
   normalizeLogLevel,
   normalizePathHop,
+  packetMessageHash,
   parseObserverNameEntries,
   shouldDecodeChannel,
   shortKey,
@@ -85,4 +86,15 @@ test('parseObserverNameEntries loads valid pubkey to name mappings only', () => 
     names.get('AF07FC2005E04D08DDA921E64985E62201BF974AE0B0E35084B804229ED11A2B'),
     'Observer 01',
   );
+});
+
+test('packetMessageHash matches the ID a feed gave a real packet', () => {
+  // A channel packet with 9 one-byte hops, recorded 2026-12-29 with its ID.
+  const raw = '1589BEC28F7EA767894A99879EFA9FE80B2D00FA33AF542FEB410735BC811D486C871A976CA4C822892E5741C60DA7617F3C86E959A7720E7EF56268F4F65002';
+  const { byteLength } = decodePathLenByte(0x89);
+  const payloadBytes = Buffer.from(raw, 'hex').subarray(2 + byteLength);
+  assert.equal(packetMessageHash({ payloadType: 5, payloadBytes }), 'A4DCB82386FA0CA5');
+  assert.equal(packetMessageHash({ payloadType: 9, payloadBytes }), '');
+  assert.equal(packetMessageHash({ payloadType: 5, payloadBytes: Buffer.alloc(0) }), '');
+  assert.equal(packetMessageHash(null), '');
 });

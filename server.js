@@ -24,6 +24,7 @@ import {
 } from './lib/region-places.js';
 import { buildRegionalChannels, compareIntendedScope } from './lib/regional-test-channels.js';
 import { attachMqttStateLogging } from './lib/mqtt-state-log.js';
+import { createFeedHealth, joinNames, parseFeedLabels, relaySource } from './lib/feed-health.js';
 import express from 'express';
 import qrcode from 'qrcode-generator';
 import mqtt from 'mqtt';
@@ -35,6 +36,7 @@ import {
   normalizeKey,
   normalizeLogLevel,
   normalizePathHop,
+  packetMessageHash,
   shortKey,
   shouldDecodeChannel,
 } from './lib/mesh-health-core.js';
@@ -552,6 +554,17 @@ const EXTERNAL_LINK_LABEL = envValue('EXTERNAL_LINK_LABEL', '');
 // blank. The wording is in the HTML, so each page can word it differently.
 const EXPLAINER_VIDEO_URL = normalizeLinkUrl(envValue('EXPLAINER_VIDEO_URL', ''));
 const DASH_BROKER_HOST = envValue('DASH_BROKER_HOST', '');
+// The relay's /health address (1.6.0). Blank: no feed tracking at all, and every
+// score is worked out as in 1.5.2.
+const FEED_HEALTH_URL = normalizeLinkUrl(envValue('FEED_HEALTH_URL', ''));
+// Public names for the feeds, on top of the built-in GoMesh and SacMesh.
+const FEED_LABELS = parseFeedLabels(envValue('FEED_LABELS', ''));
+const FEED_HEALTH_POLL_MS = 5000;
+const FEED_HEALTH_TIMEOUT_MS = 4000;
+// A feed down at any time this close to the first receipt was down for the check.
+const FEED_WINDOW_MS = 30 * 1000;
+// How long an observer counts as carried by a feed after that feed last delivered it.
+const FEED_MEMORY_MS = 24 * 60 * 60 * 1000;
 const APP_TITLE_OVERRIDE = envValue('APP_TITLE', '');
 const TRUST_PROXY = normalizeTrustProxy(envValue('TRUST_PROXY', '1'));
 const TURNSTILE_SITE_KEY = envValue('TURNSTILE_SITE_KEY', '');
@@ -1605,6 +1618,26 @@ function recentUtcDayKeys(days, now = Date.now()) {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
+const feedHealth = createFeedHealth({
+  staleMs: FEED_HEALTH_POLL_MS * 3,
+  longOutageMs: OBSERVER_ACTIVE_WINDOW_MS,
+  settleMs: OBSERVER_LIVE_LIST_SETTLE_MS,
+  labels: FEED_LABELS.labels,
+});
+let feedHealthTimer = null;
+let feedHealthState = '';
+
+// { <feed name>: <last delivered at> }, dropping anything older than the memory.
+function recentFeeds(raw, now = Date.now()) {
+  const out = {};
+  for (const [name, at] of Object.entries(raw && typeof raw === 'object' ? raw : {})) {
+    if (relaySource({ _relay: { source: name } }) === name && Number(at) > now - FEED_MEMORY_MS) {
+      out[name] = Number(at);
+    }
+  }
+  return out;
+}
+
 const observerProfiles = parseObserversJson(OBSERVERS_FILE_PATH);
 const pinnedObserverNameKeys = new Set(
   [...observerProfiles.entries()]
@@ -1688,10 +1721,13 @@ function parseObserverActivityJson(filePath) {
         }
       }
       const lastPacketAt = Number(rawEntry.lastPacketAt || 0);
-      if (Object.keys(days).length > 0 || (Number.isFinite(lastPacketAt) && lastPacketAt > 0)) {
+      const feeds = recentFeeds(rawEntry.feeds);
+      const hasFeeds = Object.keys(feeds).length > 0;
+      if (Object.keys(days).length > 0 || hasFeeds || (Number.isFinite(lastPacketAt) && lastPacketAt > 0)) {
         history.set(key, {
           days,
           lastPacketAt: Number.isFinite(lastPacketAt) && lastPacketAt > 0 ? lastPacketAt : 0,
+          ...(hasFeeds ? { feeds } : {}),
         });
       }
     }
@@ -1708,6 +1744,7 @@ function cloneObserverActivityHistory(source) {
     out.set(key, {
       days: { ...(entry?.days || {}) },
       lastPacketAt: Number(entry?.lastPacketAt || 0),
+      ...(entry?.feeds ? { feeds: { ...entry.feeds } } : {}),
     });
   }
   return out;
@@ -1758,6 +1795,7 @@ function serializeSessionRecord(session) {
     liveListEmptyAtCreation: Boolean(session.liveListEmptyAtCreation),
     liveListSettleAt: Number(session.liveListSettleAt) || 0,
     savedPositions: sanitizeSavedPositions(session.savedPositions),
+    ...(session.feedOutcome ? { feedOutcome: sanitizeFeedOutcome(session.feedOutcome) } : {}),
     receipts: [...(session.receipts?.values() || [])].map((receipt) => ({
       observerKey: normalizeKey(receipt.observerKey),
       observerHash: String(receipt.observerHash || '').trim().toUpperCase(),
@@ -1883,6 +1921,7 @@ function restoreSessionRecord(rawSession) {
     liveListEmptyAtCreation: Boolean(rawSession.liveListEmptyAtCreation),
     liveListSettleAt: Number(rawSession.liveListSettleAt) || 0,
     savedPositions: sanitizeSavedPositions(rawSession.savedPositions),
+    feedOutcome: sanitizeFeedOutcome(rawSession.feedOutcome),
     receipts,
   };
 }
@@ -2232,12 +2271,15 @@ function writeObserverActivityFile() {
         .map(([dayKey, count]) => [dayKey, Math.max(0, Math.floor(Number(count) || 0))]),
     );
     const lastPacketAt = Number(entry?.lastPacketAt || 0);
-    if (Object.keys(days).length === 0 && !(Number.isFinite(lastPacketAt) && lastPacketAt > 0)) {
+    const feeds = recentFeeds(entry?.feeds);
+    const hasFeeds = Object.keys(feeds).length > 0;
+    if (Object.keys(days).length === 0 && !hasFeeds && !(Number.isFinite(lastPacketAt) && lastPacketAt > 0)) {
       continue;
     }
     observers[key] = {
       ...(Object.keys(days).length > 0 ? { days } : {}),
       ...(Number.isFinite(lastPacketAt) && lastPacketAt > 0 ? { lastPacketAt } : {}),
+      ...(hasFeeds ? { feeds } : {}),
     };
   }
   writeJsonFileAtomic(OBSERVER_ACTIVITY_FILE_PATH, {
@@ -2318,6 +2360,10 @@ function normalizeMessageHash(value) {
     return '';
   }
   const compact = raw.replace(/[^0-9A-F]/g, '');
+  // Some observers send the whole SHA-256. Its first 16 characters are the usual ID.
+  if (raw.length === 64 && compact.length === 64) {
+    return compact.slice(0, 16);
+  }
   return compact || raw;
 }
 
@@ -3410,6 +3456,9 @@ function sessionScopeScores(session, scoringKeys, seenKeys, healthMeasured, live
       score.healthRated = false;
       score.healthUnratedReason = liveListReason;
       score.healthLabel = healthLabel(score.healthPercent, healthMeasured, false);
+      if (liveListReason === 'feeds-down') {
+        score.healthPercent = null;
+      }
     }
     out[code] = {
       ...score,
@@ -3987,6 +4036,177 @@ function observerSpanDistanceEstimate(reports, savedPositions = null) {
   return best;
 }
 
+// ─── One feed down (1.6.0) ───────────────────────────────────────────────────
+// An observer whose only feed was down when a message went out could not report
+// it, so it is left out of that check's score whether or not it heard. Which
+// feeds were down is settled FEED_WINDOW_MS after the first receipt and stored
+// with the check. It can be corrected once while the check is open, because the
+// relay only finds out that a connected feed was silent some time afterwards.
+
+function sanitizeFeedOutcome(raw) {
+  const matchedAt = Number(raw?.matchedAt) || 0;
+  if (!matchedAt) {
+    return null;
+  }
+  return {
+    matchedAt,
+    fixedAt: Number(raw.fixedAt) || 0,
+    corrected: Boolean(raw.corrected),
+    down: dedupe((Array.isArray(raw.down) ? raw.down : []).map((name) => relaySource({ _relay: { source: name } }))
+      .filter(Boolean)),
+    all: Boolean(raw.all),
+    absent: Boolean(raw.absent),
+    leftOut: dedupe((Array.isArray(raw.leftOut) ? raw.leftOut : []).map(normalizeKey).filter(Boolean)),
+  };
+}
+
+// A new send of the same code gets its own outcome; a stored one never carries over.
+function sessionFeedOutcome(session) {
+  return session?.feedOutcome && session.feedOutcome.matchedAt === session.matchedAt ? session.feedOutcome : null;
+}
+
+// Remembers which feed delivered an observer's message. The relay tags only the
+// feed that was first, so one message says little and a day of them says enough.
+function noteObserverFeed(observerKey, envelope, now = Date.now()) {
+  const source = FEED_HEALTH_URL ? relaySource(envelope) : '';
+  const key = normalizeKey(observerKey);
+  if (!source || !key) {
+    return;
+  }
+  const entry = observerActivityHistory.get(key) || { days: {}, lastPacketAt: 0 };
+  const previous = Number(entry.feeds?.[source] || 0);
+  entry.feeds = { ...(entry.feeds || {}), [source]: now };
+  observerActivityHistory.set(key, entry);
+  if (now - previous > 10 * 60 * 1000) {
+    scheduleObserverActivityWrite();
+  }
+}
+
+// True when every feed known to carry this observer is in `down`. An observer
+// with no known feed is not left out: nothing says it could not report.
+function observerOnlyOnFeeds(observerKey, down, now = Date.now()) {
+  const names = Object.keys(recentFeeds(observerActivityHistory.get(observerKey)?.feeds, now));
+  return names.length > 0 && names.every((name) => down.includes(name));
+}
+
+function feedLeftOutKeys(session, down) {
+  return dedupe([
+    ...(session.activeObserverKeys || []),
+    ...(session.expectedObserverKeys || []),
+    ...session.receipts.keys(),
+  ].map(normalizeKey)).filter((key) => key && observerOnlyOnFeeds(key, down));
+}
+
+function feedHasAbsentObservers(down) {
+  return [...observerActivityHistory.keys()].some((key) => {
+    const observer = observerState.get(key);
+    return observer && !observerIsOutOfArea(observer) && !observerExtraReach(observer)
+      && observerOnlyOnFeeds(key, down);
+  });
+}
+
+// Works out, or corrects, which feeds were down for a check. `closing` settles it
+// early for a message heard in the last seconds of a code. Returns true on change.
+function updateFeedOutcome(session, now = Date.now(), closing = false) {
+  if (!FEED_HEALTH_URL || !session.matchedAt || session.allowlistEnabled) {
+    return false;
+  }
+  const readAt = feedHealth.lastGoodAt();
+  const previous = sessionFeedOutcome(session);
+  if (previous?.fixedAt && (previous.corrected || now >= session.expiresAt)) {
+    return false;
+  }
+  const found = feedHealth.downDuring(session.matchedAt - FEED_WINDOW_MS, session.matchedAt + FEED_WINDOW_MS);
+  // Nothing read since the message: nothing is known, unless our own link was down.
+  if (readAt < session.matchedAt && !found.all) {
+    return false;
+  }
+  const down = dedupe([...(previous?.down || []), ...found.down]).sort();
+  const all = Boolean(previous?.all) || found.all;
+  const grew = all !== Boolean(previous?.all) || down.length !== (previous?.down || []).length;
+  const settled = closing || readAt >= session.matchedAt + FEED_WINDOW_MS;
+  if (previous?.fixedAt && !grew) {
+    return false;
+  }
+  if (!settled && !grew && !down.length) {
+    return false;
+  }
+  const leftOut = all || !down.length ? [] : feedLeftOutKeys(session, down);
+  const next = {
+    matchedAt: session.matchedAt,
+    fixedAt: previous?.fixedAt || (settled ? now : 0),
+    corrected: Boolean(previous?.fixedAt),
+    down,
+    all,
+    leftOut,
+    // The feed was already down so long that its observers had left the live list.
+    absent: !all && down.length > 0 && leftOut.length === 0 && feedHasAbsentObservers(down),
+  };
+  if (JSON.stringify(next) === JSON.stringify(previous)) {
+    return false;
+  }
+  session.feedOutcome = next;
+  if (grew) {
+    logger.info(`[feeds] ${session.code}: ${joinNames(down.map(feedHealth.feedLabel)) || 'relay'} down when sent, `
+      + `${all ? 'not rated' : `${leftOut.length} observer${leftOut.length === 1 ? '' : 's'} left out`}`
+      + `${next.corrected ? ' (corrected)' : ''}`);
+  }
+  return true;
+}
+
+// An observer that was not on the list when the outcome was fixed, reporting later.
+function leaveOutLateReceipt(session, observerKey) {
+  const outcome = sessionFeedOutcome(session);
+  if (!outcome || outcome.all || !outcome.down.length || outcome.leftOut.includes(observerKey)
+    || (session.activeObserverKeys || []).includes(observerKey)
+    || !observerOnlyOnFeeds(observerKey, outcome.down)) {
+    return;
+  }
+  outcome.leftOut = [...outcome.leftOut, observerKey];
+}
+
+function updateOpenFeedOutcomes(now = Date.now()) {
+  let changed = false;
+  for (const session of sessions.values()) {
+    if (session.status !== 'expired' && now < session.expiresAt) {
+      changed = updateFeedOutcome(session, now) || changed;
+    }
+  }
+  if (changed) {
+    scheduleResultsWrite();
+  }
+  return changed;
+}
+
+// One read of the relay's /health: the parsed body, or null when it failed.
+function applyFeedHealth(body, now = Date.now()) {
+  if (body) {
+    feedHealth.apply(body, now);
+  }
+  const { state, feeds } = feedHealth.status(now);
+  const summary = `${state}:${feeds.filter((feed) => feed.up === false).map((feed) => feed.label).join(', ')}`;
+  const stateChanged = summary !== feedHealthState;
+  if (stateChanged) {
+    feedHealthState = summary;
+    logger.info(`[feeds] ${state}${state === 'partial' ? `, down: ${summary.slice('partial:'.length)}` : ''}`);
+  }
+  if (updateOpenFeedOutcomes(now) || stateChanged) {
+    broadcastSnapshot(true);
+  }
+}
+
+async function pollFeedHealth() {
+  let body = null;
+  try {
+    // 503 is the relay's normal answer while a feed is down; the body still counts.
+    const response = await fetch(FEED_HEALTH_URL, { signal: AbortSignal.timeout(FEED_HEALTH_TIMEOUT_MS) });
+    body = await response.json();
+  } catch (error) {
+    logger.debug(`[feeds] health read failed: ${error.message}`);
+  }
+  applyFeedHealth(body);
+}
+
 function serializeSession(session, request = null) {
   // Null while the check is open: the distance grows as reports arrive.
   const savedPositions = session.savedPositions || null;
@@ -4097,7 +4317,19 @@ function serializeSession(session, request = null) {
     }
   }
   const heardAll = dedupe(reports.map((report) => normalizeKey(report.observerKey)));
-  const seen = heardAll.filter((key) => !extraReachByKey.has(key));
+  // Left out because its only feed was down. Extra reach was never scored, so it
+  // keeps its own label.
+  const feedOutcome = allowlistScored ? null : sessionFeedOutcome(session);
+  const feedsAllDown = Boolean(feedOutcome?.all);
+  const feedDownKeys = new Set(
+    (feedsAllDown ? [] : feedOutcome?.leftOut || []).filter((key) => !extraReachByKey.has(key)),
+  );
+  for (const report of reports) {
+    if (feedDownKeys.has(normalizeKey(report.observerKey))) {
+      report.feedDown = true;
+    }
+  }
+  const seen = heardAll.filter((key) => !extraReachByKey.has(key) && !feedDownKeys.has(key));
   const repeaters = dedupe(
     reports.flatMap((report) =>
       Array.isArray(report.path)
@@ -4128,9 +4360,15 @@ function serializeSession(session, request = null) {
   const scoringBaseline = OBSERVER_TARGET_MODE === 'active' && activeAtStart.length > 0
     ? activeAtStart
     : (liveListMissing ? [] : expected);
+  const scorable = (keys) => dedupe(keys)
+    .filter((key) => !extraReachByKey.has(key) && !observerKeyIsExtraReach(key));
+  // With every feed down there is no honest denominator either: only who heard it.
   const scoringKeys = allowlistScored
     ? expected
-    : dedupe([...scoringBaseline, ...seen]).filter((key) => !extraReachByKey.has(key) && !observerKeyIsExtraReach(key));
+    : scorable([...(feedsAllDown ? [] : scoringBaseline), ...seen]).filter((key) => !feedDownKeys.has(key));
+  const leftOutKeys = feedDownKeys.size === 0
+    ? []
+    : scorable([...scoringBaseline, ...heardAll]).filter((key) => feedDownKeys.has(key));
   const denominator = Math.max(1, scoringKeys.length);
   const percent = Math.round((seen.length / denominator) * 100);
   const seenSet = new Set(seen);
@@ -4146,9 +4384,11 @@ function serializeSession(session, request = null) {
   // A hand-picked or single-observer target is a reachability check, not a health
   // measurement. Report what was heard, withhold the grade, and say why.
   const scoringSetTooSmall = scoringKeys.length < OBSERVER_MIN_SCORING_SET;
-  const healthRated = healthMeasured && !scoringSetTooSmall && !liveListMissing;
+  const healthRated = healthMeasured && !scoringSetTooSmall && !liveListMissing && !feedsAllDown;
   let healthUnratedReason = null;
-  if (healthMeasured && liveListMissing) {
+  if (healthMeasured && feedsAllDown) {
+    healthUnratedReason = 'feeds-down';
+  } else if (healthMeasured && liveListMissing) {
     healthUnratedReason = session.liveListSettleAt && Date.now() < session.liveListSettleAt
       ? 'live-list-loading'
       : 'live-list-empty';
@@ -4214,11 +4454,27 @@ function serializeSession(session, request = null) {
         area: label,
       })),
     },
-    regionCoverage: liveListMissing ? null : regionCoverage,
+    ...(feedOutcome?.down.length || feedsAllDown
+      ? {
+          feedOutage: {
+            down: feedOutcome.down.map(feedHealth.feedLabel),
+            all: feedsAllDown,
+            absent: Boolean(feedOutcome.absent),
+            observers: leftOutKeys.map((key) => ({
+              key,
+              label: observerState.get(key)?.name || shortKey(key),
+              heard: heardAll.includes(key),
+            })),
+          },
+        }
+      : {}),
+    regionCoverage: liveListMissing || feedsAllDown ? null : regionCoverage,
     // Keyed by place code (`bayarea`, `northbay`, `sonoma`); same fields as the
     // top-level score, which is always the All score.
-    scopeScores: sessionScopeScores(session, scoringKeys, seen, healthMeasured, liveListMissing ? healthUnratedReason : null),
-    healthPercent: percent,
+    scopeScores: sessionScopeScores(session, scoringKeys, seen, healthMeasured,
+      liveListMissing || feedsAllDown ? healthUnratedReason : null),
+    // Empty, not 100, when every feed was down: the target is only who heard it.
+    healthPercent: feedsAllDown ? null : percent,
     healthMeasured: healthMeasured,
     healthRated,
     healthUnratedReason,
@@ -4277,6 +4533,8 @@ function snapshotPayload() {
       connected: mqttConnected,
       broker: dashboardBrokerHost,
       topics: MQTT_TOPICS,
+      // null when FEED_HEALTH_URL is blank; otherwise state and one entry per feed.
+      feedStatus: FEED_HEALTH_URL ? feedHealth.status(Date.now()) : null,
     },
     turnstile: {
       enabled: TURNSTILE_ENABLED,
@@ -4485,8 +4743,11 @@ function updateObserverUplinkCode(observerKey, rawCode) {
   return true;
 }
 
-function handleObserverMetadata(topic, observerKey, payloadBuffer) {
-  const observer = touchObserver(observerKey);
+// A stored (retained) status describes the observer but is not news from it: the
+// relay keeps every observer's last one and sends them all when the app connects.
+// It updates name, code, frequency and position and never makes the observer live.
+function handleObserverMetadata(topic, observerKey, payloadBuffer, stored = false) {
+  const observer = stored ? ensureObserverRecord(observerKey) : touchObserver(observerKey);
   if (!observer) {
     return false;
   }
@@ -4501,6 +4762,10 @@ function handleObserverMetadata(topic, observerKey, payloadBuffer) {
   );
   if (metadataObserverKey && metadataObserverKey !== observer.key) {
     return false;
+  }
+
+  if (!stored) {
+    noteObserverFeed(observer.key, parsed);
   }
 
   let changed = false;
@@ -4621,6 +4886,10 @@ function rebuildPendingLiveList(session, now = Date.now()) {
   session.activeObserverPlaces = snapshotObserverPlaces(keys);
   session.expectedObserverKeys = keys;
   session.expectedObserverSource = 'active-at-match';
+  const outcome = sessionFeedOutcome(session);
+  if (outcome?.down.length && !outcome.all) {
+    outcome.leftOut = feedLeftOutKeys(session, outcome.down);
+  }
   logger.info(`[session] ${session.code} live list taken after the gap (${keys.length} observers)`);
   return true;
 }
@@ -4676,6 +4945,7 @@ function maybeMatchSession(packetInfo) {
   session.status = session.useCount >= session.maxUses ? 'exhausted' : 'active';
   session.messageHash = packetInfo.messageHash;
   session.matchedAt = packetInfo.seenAt;
+  session.feedOutcome = null;
   session.messageBody = packetInfo.messageBody;
   session.sender = displaySenderName(packetInfo.sender);
   session.channelHash = packetInfo.channelHash;
@@ -4779,6 +5049,9 @@ function pruneState() {
   for (const session of sessions.values()) {
     if (session.status !== 'expired' && now >= session.expiresAt) {
       session.status = 'expired';
+      if (!sessionFeedOutcome(session)?.fixedAt) {
+        updateFeedOutcome(session, now, true);
+      }
       savePositionsAtClose(session);
       unlinkSessionHashes(session, false);
       changed = true;
@@ -4816,6 +5089,7 @@ function handlePacketMessage(topic, observerKey, payloadBuffer) {
   noteObserverPacketActivity(observer.key);
 
   const { raw, envelope } = parseEnvelope(payloadBuffer);
+  noteObserverFeed(observer.key, envelope);
   if (!raw) {
     return;
   }
@@ -4916,7 +5190,9 @@ function handlePacketMessage(topic, observerKey, payloadBuffer) {
   const messageBody = String(decodedGroup?.message || '').trim();
   const sender = String(decodedGroup?.sender || '').trim();
   const messageHash = normalizeMessageHash(
-    envelope?.hash || envelope?.message_hash || envelope?.messageHash || packet.messageHash || '',
+    envelope?.hash || envelope?.message_hash || envelope?.messageHash
+      // The decoder's own messageHash is a different, 8-character value.
+      || packetMessageHash(parsePacketHex(raw)) || packet.messageHash || '',
   );
 
   if (!decodedGroup) {
@@ -5005,6 +5281,7 @@ function handlePacketMessage(topic, observerKey, payloadBuffer) {
     ? recognizeMeshcoreScope(meshcoreScopes, parsePacketHex(raw))
     : { state: 'unavailable', names: [] };
   if (recordReceipt(session, packetInfo)) {
+    leaveOutLateReceipt(session, packetInfo.observerKey);
     logger.debug(
       `[session] receipt ${session.code} from ${shortKey(packetInfo.observerKey)} (${messageHash || 'no-hash'})`,
     );
@@ -5437,7 +5714,9 @@ const sessionsAccess = [rateLimit('sessions-read', SESSIONS_READ_RATE_MAX, SESSI
 // from the live directory, so a copy of the session can show them after they change
 // or go quiet. One that heard a closed check keeps the name and position saved then.
 function sessionObserverDetails(session, result) {
-  const keys = dedupe([...result.expectedObservers, ...result.extraReach.observers].map((observer) => observer.key));
+  const keys = dedupe([
+    ...result.expectedObservers, ...result.extraReach.observers, ...(result.feedOutage?.observers || []),
+  ].map((observer) => observer.key));
   return keys.map((key) => {
     const observer = observerState.get(key);
     const node = session.savedPositions?.nodes[key] || observer;
@@ -5575,6 +5854,7 @@ const wss = new WebSocketServer({ noServer: true });
 
 let mqttClient = null;
 let mqttConnected = false;
+let mqttEverConnected = false;
 let lastSnapshotSentAt = 0;
 let pruneInterval = null;
 
@@ -5639,6 +5919,8 @@ function startMqtt() {
 
   mqttClient.on('connect', () => {
     mqttConnected = true;
+    mqttEverConnected = true;
+    feedHealth.link(true, Date.now());
     logger.info(`[mqtt] connected ${brokerLabel(MQTT_URL)}`);
     for (const topic of MQTT_TOPICS) {
       mqttClient.subscribe(topic, (error) => {
@@ -5658,6 +5940,10 @@ function startMqtt() {
   });
 
   mqttClient.on('close', () => {
+    // Only a connection that was up can go down: the first connect is not an outage.
+    if (mqttEverConnected) {
+      feedHealth.link(false, Date.now());
+    }
     mqttConnected = false;
     broadcastSnapshot(true);
   });
@@ -5676,9 +5962,9 @@ function startMqtt() {
     openCheckCount: countOpenChecks,
   });
 
-  mqttClient.on('message', (topic, payload) => {
+  mqttClient.on('message', (topic, payload, packet) => {
     feedLog.noteMessage();
-    ingestMqttMessage(topic, payload);
+    ingestMqttMessage(topic, payload, packet);
   });
 }
 
@@ -5736,6 +6022,15 @@ function startRuntime() {
       );
     }
   }
+  if (FEED_HEALTH_URL) {
+    pollFeedHealth();
+    feedHealthTimer = setInterval(pollFeedHealth, FEED_HEALTH_POLL_MS);
+    feedHealthTimer.unref?.();
+    logger.info(`[feeds] reading feed status from ${FEED_HEALTH_URL}`);
+    if (FEED_LABELS.invalid.length > 0) {
+      logger.warn(`[feeds] FEED_LABELS entries ignored, expected name=Name: ${FEED_LABELS.invalid.join(', ')}`);
+    }
+  }
   startMqtt();
 
   server.listen(PORT, () => {
@@ -5771,6 +6066,7 @@ export function resetTestState() {
     observerActivityHistory.set(key, {
       days: { ...(entry?.days || {}) },
       lastPacketAt: Number(entry?.lastPacketAt || 0),
+      ...(entry?.feeds ? { feeds: { ...entry.feeds } } : {}),
     });
   }
   primeObserverDirectory();
@@ -5785,11 +6081,13 @@ export function resetTestState() {
   lastSnapshotSentAt = 0;
   lastAnyObserverPacketAt = 0;
   liveListRefillStartedAt = 0;
+  feedHealth.reset();
+  feedHealthState = '';
 }
 
-export { flushScheduledWrites, pruneState, rebuildPendingLiveLists };
+export { applyFeedHealth, feedHealth, flushScheduledWrites, pruneState, rebuildPendingLiveLists };
 
-export function ingestMqttMessage(topic, payload) {
+export function ingestMqttMessage(topic, payload, packet = {}) {
   const parts = String(topic || '').split('/');
   const streamType = parts[parts.length - 1] || '';
   const observerKey = parts[parts.length - 2] || '';
@@ -5802,12 +6100,17 @@ export function ingestMqttMessage(topic, payload) {
   if (parts.length >= 3) {
     updateObserverUplinkCode(observerKey, parts[parts.length - 3]);
   }
+  const stored = Boolean(packet?.retain);
   if (streamType === 'packets') {
+    // Packets are never stored by the feeds in use; an old one is not a new hearing.
+    if (stored) {
+      return;
+    }
     handlePacketMessage(topic, observerKey, payload);
     return;
   }
   if (streamType === 'status' || streamType === 'internal') {
-    if (handleObserverMetadata(topic, observerKey, payload)) {
+    if (handleObserverMetadata(topic, observerKey, payload, stored)) {
       broadcastSnapshot(true);
     }
   }

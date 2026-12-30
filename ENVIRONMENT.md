@@ -65,6 +65,8 @@ container rebuilds.
 | `MQTT_CLIENT_ID` | blank | Optional fixed MQTT client ID. |
 | `MQTT_URL` | blank | Optional full broker URL override, such as `wss://host.example:443/mqtt`. |
 | `DASH_BROKER_HOST` | blank | UI-only public broker label. Does not affect the MQTT connection. |
+| `FEED_HEALTH_URL` | blank | `/health` address of a relay that merges several feeds, such as `http://127.0.0.1:8099/health`. Read every 5 seconds. Observers carried only by a feed that was down when a message was sent are left out of that check's score. Blank turns this off. If the app runs in its own container, `127.0.0.1` is the container: use the relay's address on a shared Docker network. |
+| `FEED_LABELS` | blank | Public names for the relay's feeds, as `name=Name` pairs with commas between them, such as `wcmesh=West Coast Mesh`. The first part is the feed's name on the relay (`SOURCE_<n>_NAME`). GoMesh and SacMesh are built in; a feed with no entry shows its relay name. Used only on the page and in the log, and a change also applies to saved results. |
 
 ## Channel
 

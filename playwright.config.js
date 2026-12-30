@@ -11,7 +11,7 @@ export default defineConfig({
   projects: [
     {
       name: 'dashboard',
-      testMatch: /dashboard\.spec\.js/,
+      testMatch: /(dashboard|feed-down)\.spec\.js/,
       use: {
         baseURL: 'http://127.0.0.1:3091',
         serviceWorkers: 'block',
