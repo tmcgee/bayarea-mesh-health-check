@@ -14,7 +14,7 @@ const FEEDS = (sacmesh, gomesh = true) => [
 
 function bootstrap(mqtt) {
   return {
-    site: { title: 'Bay Area MeshCore Health Check', version: '1.6.1+upstream.1.3.8' },
+    site: { title: 'Bay Area MeshCore Health Check', version: '1.7.0+upstream.1.3.8' },
     mqtt: { connected: true, broker: 'relay.example.test', topics: ['meshcore/#'], feedStatus: null, ...mqtt },
     testChannel: { name: 'healthcheck', hash: '99' },
     turnstile: { enabled: false, verified: true },

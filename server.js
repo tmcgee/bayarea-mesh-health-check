@@ -25,6 +25,7 @@ import {
 import { buildRegionalChannels, compareIntendedScope } from './lib/regional-test-channels.js';
 import { attachMqttStateLogging } from './lib/mqtt-state-log.js';
 import { createFeedHealth, joinNames, parseFeedLabels, relaySource } from './lib/feed-health.js';
+import { createJsonFileWriter, createResultsWriter } from './lib/results-writer.js';
 import express from 'express';
 import qrcode from 'qrcode-generator';
 import mqtt from 'mqtt';
@@ -488,6 +489,8 @@ const REGION_GROUP_PROPERTY = envValue('REGION_GROUP_PROPERTY', 'group');
 const REGION_PARENT_PROPERTY = envValue('REGION_PARENT_PROPERTY', 'parentRegion');
 const RESULTS_FILE = envValue('RESULTS_FILE', path.join('data', 'session-results.json'));
 const RESULTS_FILE_PATH = resolveAppPath(RESULTS_FILE);
+const RESULTS_WRITE_DELAY_MS = 250;
+const FILE_WRITE_RETRY_MS = 10 * 1000;
 const APP_TITLE = envValue('APP_TITLE', 'Mesh Health Check');
 const APP_EYEBROW = envValue('APP_EYEBROW', 'MeshCore Observer Coverage');
 const APP_HEADLINE = envValue('APP_HEADLINE', 'Check your mesh reach.');
@@ -1926,28 +1929,49 @@ function restoreSessionRecord(rawSession) {
   };
 }
 
-function writeResultsFile() {
-  const payload = {
-    version: 1,
-    sessions: [...sessions.values()]
-      .filter((session) => isRetainedSession(session))
-      .sort((left, right) => left.createdAt - right.createdAt)
-      .map(serializeSessionRecord),
-  };
-  writeJsonFileAtomic(RESULTS_FILE_PATH, payload);
+function sessionsToStore() {
+  return [...sessions.values()]
+    .filter((session) => isRetainedSession(session))
+    .sort((left, right) => left.createdAt - right.createdAt);
 }
 
-function scheduleResultsWrite() {
+const resultsWriter = createResultsWriter({
+  filePath: RESULTS_FILE_PATH,
+  list: sessionsToStore,
+  serialize: serializeSessionRecord,
+  isFinal: (session) => session.status === 'expired',
+});
+
+// The whole file at once, holding everything else up. Only for the first empty
+// file, before a reseed and for tests; the running server saves with saveResultsInBackground.
+function writeResultsFile() {
+  resultsWriter.reset();
+  writeJsonFileAtomic(RESULTS_FILE_PATH, { version: 1, sessions: sessionsToStore().map(serializeSessionRecord) });
+}
+
+async function saveResultsInBackground() {
+  resultsWriteTimer = null;
+  if (resultsWriter.busy()) {
+    // Changes made during a save go into the next one.
+    scheduleResultsWrite();
+    return;
+  }
+  try {
+    await resultsWriter.save();
+  } catch (error) {
+    logger.warn(`[results] could not save ${RESULTS_FILE_PATH}: ${error.message}; trying again in 10s`);
+    scheduleResultsWrite(FILE_WRITE_RETRY_MS);
+  }
+}
+
+function scheduleResultsWrite(delayMs = RESULTS_WRITE_DELAY_MS) {
   if (DISABLE_RESULTS_FILE_WRITES) {
     return;
   }
   if (resultsWriteTimer) {
     return;
   }
-  resultsWriteTimer = setTimeout(() => {
-    resultsWriteTimer = null;
-    writeResultsFile();
-  }, 250);
+  resultsWriteTimer = setTimeout(saveResultsInBackground, delayMs);
 }
 
 function flushScheduledWrites() {
@@ -1956,19 +1980,20 @@ function flushScheduledWrites() {
     observerNamesWriteTimer = null;
     writeObserverNamesFile();
   }
-  if (observerActivityWriteTimer) {
+  if (observerActivityWriteTimer || observerActivityWriter.busy()) {
     clearTimeout(observerActivityWriteTimer);
     observerActivityWriteTimer = null;
     writeObserverActivityFile();
   }
-  if (resultsWriteTimer) {
+  if (resultsWriteTimer || resultsWriter.busy()) {
     clearTimeout(resultsWriteTimer);
     resultsWriteTimer = null;
     writeResultsFile();
   }
-  if (scopeEvidenceWriteTimer) {
+  if (scopeEvidenceWriteTimer || scopeEvidenceWriter.busy()) {
     clearTimeout(scopeEvidenceWriteTimer);
     scopeEvidenceWriteTimer = null;
+    scopeEvidenceWriter.reset();
     writeJsonFileAtomic(MESHCORE_SCOPE_EVIDENCE_FILE_PATH, scopeEvidence.serialize());
   }
 }
@@ -2261,7 +2286,24 @@ function maybeRunScheduledReseed() {
   });
 }
 
-function writeObserverActivityFile() {
+const observerActivityWriter = createJsonFileWriter(OBSERVER_ACTIVITY_FILE_PATH);
+const scopeEvidenceWriter = createJsonFileWriter(MESHCORE_SCOPE_EVIDENCE_FILE_PATH);
+
+// Saves without holding the server up. A failure is logged and tried again.
+async function saveInBackground(writer, filePath, buildPayload, schedule) {
+  if (writer.busy()) {
+    schedule();
+    return;
+  }
+  try {
+    await writer.save(buildPayload());
+  } catch (error) {
+    logger.warn(`[files] could not save ${filePath}: ${error.message}; trying again in 10s`);
+    schedule(FILE_WRITE_RETRY_MS);
+  }
+}
+
+function observerActivityPayload() {
   const observers = {};
   for (const [key, entry] of [...observerActivityHistory.entries()].sort(([left], [right]) => left.localeCompare(right))) {
     const days = Object.fromEntries(
@@ -2282,23 +2324,31 @@ function writeObserverActivityFile() {
       ...(hasFeeds ? { feeds } : {}),
     };
   }
-  writeJsonFileAtomic(OBSERVER_ACTIVITY_FILE_PATH, {
-    version: 1,
-    observers,
-  });
+  return { version: 1, observers };
+}
+
+// At once, holding everything else up: before a reseed and for tests.
+function writeObserverActivityFile() {
+  observerActivityWriter.reset();
+  writeJsonFileAtomic(OBSERVER_ACTIVITY_FILE_PATH, observerActivityPayload());
 }
 
 // Written at most every 30 s: evidence accrues on many packets, losing a few seconds of
 // it on a crash costs nothing.
-function scheduleScopeEvidenceWrite() {
+function scheduleScopeEvidenceWrite(delayMs = 30000) {
   if (scopeEvidenceWriteTimer) {
     return;
   }
   scopeEvidenceWriteTimer = setTimeout(() => {
     scopeEvidenceWriteTimer = null;
     scopeEvidence.prune();
-    writeJsonFileAtomic(MESHCORE_SCOPE_EVIDENCE_FILE_PATH, scopeEvidence.serialize());
-  }, 30000);
+    saveInBackground(
+      scopeEvidenceWriter,
+      MESHCORE_SCOPE_EVIDENCE_FILE_PATH,
+      () => scopeEvidence.serialize(),
+      scheduleScopeEvidenceWrite,
+    );
+  }, delayMs);
   scopeEvidenceWriteTimer.unref?.();
 }
 
@@ -2307,14 +2357,19 @@ function scopeEvidenceExcludedKey(key) {
   return Boolean(observer && observerIsOutOfArea(observer));
 }
 
-function scheduleObserverActivityWrite() {
+function scheduleObserverActivityWrite(delayMs = 250) {
   if (observerActivityWriteTimer) {
     return;
   }
   observerActivityWriteTimer = setTimeout(() => {
     observerActivityWriteTimer = null;
-    writeObserverActivityFile();
-  }, 250);
+    saveInBackground(
+      observerActivityWriter,
+      OBSERVER_ACTIVITY_FILE_PATH,
+      observerActivityPayload,
+      scheduleObserverActivityWrite,
+    );
+  }, delayMs);
 }
 
 if (!fs.existsSync(OBSERVERS_FILE_PATH)) {
@@ -4900,6 +4955,8 @@ function rebuildPendingLiveLists(now = Date.now()) {
   let changed = false;
   for (const session of sessions.values()) {
     if (rebuildPendingLiveList(session, now)) {
+      // The one change that can reach a check after it closed.
+      resultsWriter.markChanged(session.id);
       changed = true;
     }
   }

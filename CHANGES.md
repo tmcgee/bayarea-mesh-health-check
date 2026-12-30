@@ -7,6 +7,24 @@ patch fixes. Releases before 1.0.0 were `1.3.8+bayarea.1` to `1.3.8+bayarea.22`:
 upstream `v1.3.8` plus a Bay Area build counter. Sections named `vX.Y.Z` alone are
 upstream's own releases.
 
+## v1.7.0+upstream.1.3.8
+
+- Checks are saved in the background. The results file holds a week of checks
+  and was rewritten whole after each batch of observers, with the server
+  waiting. With more observers, as on a merged SacMesh and GoMesh feed, that
+  could stop the pages and the MQTT feed for seconds at a time. Now a save
+  builds only the checks that are still open and copies the finished ones from
+  the last file, and the server carries on meanwhile. It also needs far less
+  memory.
+- The observer activity and scope evidence files are saved in the background
+  too, because they waited on the disk behind the results file.
+- A save that fails, for example on a full disk, is logged and tried again
+  after 10 seconds. It used to stop the app.
+- The files are the same as before, so going back to 1.6.1 needs no changes.
+  While a save runs there is a second copy, `session-results.json.saving`, so
+  the disk needs room for two.
+- No other changes. Scores, pages and `.env` are the same as in 1.6.1.
+
 ## v1.6.1+upstream.1.3.8
 
 - Security: `ws` 8.23.1 to 8.23.4. Closes two ways for a visitor to overload the
