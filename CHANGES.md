@@ -7,6 +7,17 @@ patch fixes. Releases before 1.0.0 were `1.3.8+bayarea.1` to `1.3.8+bayarea.22`:
 upstream `v1.3.8` plus a Bay Area build counter. Sections named `vX.Y.Z` alone are
 upstream's own releases.
 
+## v1.6.1+upstream.1.3.8
+
+- Security: `ws` 8.23.1 to 8.23.4. Closes two ways for a visitor to overload the
+  server through the live-update connection: using up its memory
+  (GHSA-rx28-c24h-x234) and stalling it with many tiny pieces of a message
+  (GHSA-25qv-j4h4-x525). Two more fixes need message compression, which this app
+  leaves off (GHSA-w7p6-25gg-jppr, GHSA-8862-65x6-997w).
+- `mqtt` 5.17.0 to 5.18.1. Its security fixes concern MQTT 5, SOCKS proxies and
+  field or topic names this app does not use.
+- No other changes. Scores, pages and `.env` are the same as in 1.6.0.
+
 ## v1.6.0+upstream.1.3.8
 
 - The app can run on a relay that merges several MQTT feeds, such as SacMesh and
