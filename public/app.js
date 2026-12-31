@@ -100,6 +100,8 @@ const state = {
   currentSessionId: sessionStorage.getItem(SESSION_STORAGE_KEY) || '',
   sharedSessionId: sharedSessionIdFromLocation(),
   sharedSessionMissing: false,
+  // An older result could not be read just now. Not the same as gone.
+  sharedSessionUnavailable: false,
   trackedSessionIds: loadTrackedSessionIds(),
   // The selected place code from snapshot.regionTree (1.2.0), or null for All.
   // One field at any depth: its path in the tree says which chips are open.
@@ -296,7 +298,18 @@ function updateInstallButton() {
   ui.installAppButton.classList.toggle('hidden', !deferredInstallPrompt);
 }
 
+// A result older than the app's own copy brings its observers with it, as they were
+// then. Today's may have moved, gone or not been in the check.
+function savedObservers() {
+  const saved = currentSession()?.savedObservers;
+  return Array.isArray(saved) ? saved : null;
+}
+
 function observerDirectory() {
+  const saved = savedObservers();
+  if (saved) {
+    return saved;
+  }
   if (Array.isArray(state.snapshot?.observerDirectory) && state.snapshot.observerDirectory.length > 0) {
     return state.snapshot.observerDirectory;
   }
@@ -359,6 +372,9 @@ function fallbackObserverRecord(key) {
 }
 
 function configuredDefaultObservers() {
+  if (savedObservers()) {
+    return [];
+  }
   const defaults = Array.isArray(state.snapshot?.defaultObservers)
     ? state.snapshot.defaultObservers.filter((observer) => observer?.key)
     : [];
@@ -1332,6 +1348,7 @@ async function createSession() {
     }
     state.sharedSessionId = '';
     state.sharedSessionMissing = false;
+    state.sharedSessionUnavailable = false;
     state.currentSessionId = session.id;
     sessionStorage.setItem(SESSION_STORAGE_KEY, session.id);
     if (window.location.pathname !== '/app') {
@@ -4164,14 +4181,14 @@ function renderReceipts(session) {
         <div class="receipt-meter">
           <span>Signal</span>
           <div class="meter-track ${signalTone}">
-            <span style="width: ${Number.isFinite(signal) ? signal : 12}%;"></span>
+            <span style="width: ${Number.isFinite(signal) ? signal : 0}%;"></span>
           </div>
           <strong>${Number.isFinite(signal) ? `${signal}%` : '--'}</strong>
         </div>
         <div class="receipt-meter">
           <span>Latency</span>
           <div class="meter-track ${receipt.duration != null && receipt.duration > 1500 ? 'warning' : 'good'}">
-            <span style="width: ${receipt.duration != null ? clamp((Number(receipt.duration) / 3000) * 100, 12, 100) : 20}%;"></span>
+            <span style="width: ${receipt.duration != null ? clamp((Number(receipt.duration) / 3000) * 100, 12, 100) : 0}%;"></span>
           </div>
           <strong>${receipt.duration != null ? `${receipt.duration} ms` : 'n/a'}</strong>
         </div>
@@ -4566,7 +4583,9 @@ function render() {
     ui.sessionCode.textContent = 'No active code';
     ui.sessionInstructions.textContent = state.sharedSessionMissing
       ? 'That shared result is no longer available.'
-      : 'Create a session to start listening.';
+      : state.sharedSessionUnavailable
+        ? "This result can't be loaded right now. Trying again."
+        : 'Create a session to start listening.';
     if (isSharePage()) {
       // Hidden while a result is shown; it is the only message once it is gone,
       // and the one-line "Result for ..." summary has nothing to say.
@@ -4770,7 +4789,7 @@ async function refreshTrackedSessions({ signal } = {}) {
       return { sessionId, turnstileRequired: true };
     }
     if (!response.ok) {
-      return { sessionId, failed: true };
+      return { sessionId, failed: true, unavailable: response.status === 503 };
     }
     return {
       sessionId,
@@ -4790,16 +4809,21 @@ async function refreshTrackedSessions({ signal } = {}) {
     if (result.missing) {
       if (result.sessionId === state.sharedSessionId) {
         state.sharedSessionMissing = true;
+        state.sharedSessionUnavailable = false;
         state.sessions.delete(result.sessionId);
       }
       removeTrackedSession(result.sessionId);
       continue;
     }
     if (result.failed || !result.session) {
+      if (result.unavailable && result.sessionId === state.sharedSessionId) {
+        state.sharedSessionUnavailable = true;
+      }
       continue;
     }
     if (result.sessionId === state.sharedSessionId) {
       state.sharedSessionMissing = false;
+      state.sharedSessionUnavailable = false;
     }
     state.sessions.set(result.session.id, result.session);
   }

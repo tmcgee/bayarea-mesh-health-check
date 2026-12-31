@@ -153,7 +153,9 @@ Users can run a check against:
 
 Each code expires after `SESSION_TTL_SECONDS` and can be used up to
 `MAX_USES_PER_CODE` times. Shared results are retained server-side for
-`RESULT_RETENTION_SECONDS` and then pruned automatically.
+`RESULT_RETENTION_SECONDS` and then pruned automatically. With
+`RESULTS_STORE_URL` and `RESULTS_STORE_TOKEN` set, links to checks that were heard
+keep working for `SAVED_RESULTS_DAYS`.
 
 ## Observer Data
 
@@ -241,6 +243,8 @@ defense. Private/internal deployments can disable it.
   the packet reached MQTT.
 - Shared result unavailable: confirm `RESULTS_FILE` is under mounted `data/`
   and the result has not exceeded `RESULT_RETENTION_SECONDS`.
+- `This result can't be loaded right now`: the results service did not answer.
+  The page keeps trying; look for `Saved results:` in the log.
 - Raw pubkeys instead of names: add mappings to `data/observer.json` or wait
   for MQTT metadata.
 - Map missing observers: confirm they have valid saved coordinates and are not

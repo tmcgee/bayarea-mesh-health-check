@@ -122,7 +122,8 @@ read [ENVIRONMENT.md](ENVIRONMENT.md).
 - Set `OBSERVER_RETENTION_SECONDS=0` to keep known observers visible regardless
   of age.
 - Share links use retained server-side results and remain available until
-  `RESULT_RETENTION_SECONDS` expires.
+  `RESULT_RETENTION_SECONDS` expires, or for `SAVED_RESULTS_DAYS` when the results
+  service is set (see `ENVIRONMENT.md`).
 - `DASH_BROKER_HOST` changes only the broker label shown in the UI. It does not
   change the actual MQTT connection.
 - `CORESCOPE_URL` changes the matched message-hash link to CoreScope

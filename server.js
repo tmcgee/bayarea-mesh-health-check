@@ -18,6 +18,7 @@ import {
 } from './lib/meshcore-scopes.js';
 import { createScopeEvidence, advertRoleName } from './lib/scope-evidence.js';
 import { simplifySharedOutlines } from './lib/outline-simplify.js';
+import { createSavedResults } from './lib/saved-results.js';
 import {
   assignPlace, comparePlaces, currentCode, loadOverrides, loadShapeLibrary, placeOutlinePolygons, placeTree,
   resolveFlatBoundaries, resolvePlaces,
@@ -667,6 +668,18 @@ const RESULT_RETENTION_MS = Math.max(
   SESSION_TTL_MS / 1000,
   envNumber('RESULT_RETENTION_SECONDS', 604800),
 ) * 1000;
+// Share links that outlast RESULT_RETENTION_SECONDS. Blank URL or token: they don't.
+const RESULTS_STORE_URL = envValue('RESULTS_STORE_URL', '');
+const RESULTS_STORE_TOKEN = envValue('RESULTS_STORE_TOKEN', '');
+const SAVED_RESULTS_MS = Math.max(
+  RESULT_RETENTION_MS / 86400000,
+  envNumber('SAVED_RESULTS_DAYS', 365),
+) * 86400000;
+const savedResults = createSavedResults({
+  url: RESULTS_STORE_URL,
+  token: RESULTS_STORE_TOKEN,
+  onError: (error) => logger.warn(`Saved results: could not read a result (${error.message})`),
+});
 const SESSION_HASH_ALIAS_WINDOW_MS = Math.max(
   5,
   envNumber('SESSION_HASH_ALIAS_WINDOW_SECONDS', 180),
@@ -1767,6 +1780,13 @@ function isRetainedSession(session, now = Date.now()) {
   return now < sessionRetentionDeadline(session);
 }
 
+// When the share link stops working. A check nobody heard is not in the store.
+function shareDeadline(session) {
+  return savedResults.enabled && session.matchedAt
+    ? session.createdAt + SAVED_RESULTS_MS
+    : sessionRetentionDeadline(session);
+}
+
 function serializeSessionRecord(session) {
   return {
     id: session.id,
@@ -1812,9 +1832,8 @@ function serializeSessionRecord(session) {
       meshcoreScopes: recordedMeshcoreScopes(receipt.meshcoreScopes),
       packetType: receipt.packetType,
       channelName: String(receipt.channelName || ''),
-      rssi: Number.isFinite(Number(receipt.rssi)) ? Number(receipt.rssi) : null,
-      snr: Number.isFinite(Number(receipt.snr)) ? Number(receipt.snr) : null,
-      duration: Number.isFinite(Number(receipt.duration)) ? Number(receipt.duration) : null,
+      ...signalReadings(receipt),
+      duration: airtimeOrNull(receipt.duration),
       path: Array.isArray(receipt.path)
         ? receipt.path.map(normalizePathHop).filter(Boolean)
         : [],
@@ -1868,9 +1887,8 @@ function restoreSessionRecord(rawSession) {
       meshcoreScopes: recordedMeshcoreScopes(rawReceipt?.meshcoreScopes),
       packetType: rawReceipt?.packetType ?? null,
       channelName: String(rawReceipt?.channelName || rawSession.channelName || ''),
-      rssi: Number.isFinite(Number(rawReceipt?.rssi)) ? Number(rawReceipt.rssi) : null,
-      snr: Number.isFinite(Number(rawReceipt?.snr)) ? Number(rawReceipt.snr) : null,
-      duration: Number.isFinite(Number(rawReceipt?.duration)) ? Number(rawReceipt.duration) : null,
+      ...signalReadings(rawReceipt),
+      duration: airtimeOrNull(rawReceipt?.duration),
       path: restoredPath,
       viaBridge: Boolean(rawReceipt?.viaBridge),
       bridgeHopIndex: sanitizeBridgeHopIndex(rawReceipt?.bridgeHopIndex, restoredPath),
@@ -3836,11 +3854,15 @@ function sanitizeSavedPositions(raw) {
   return { hops, nodes };
 }
 
-// The node as it was when the check closed, under its current name. Null when the
-// closed check had no match, never the live match.
+// The node as it was when the check closed, under its current name (its name then, for
+// a result from the store). Null when the closed check had no match, never the live match.
 function savedNode(savedPositions, key) {
   const node = key ? savedPositions.nodes[key] : null;
-  return node ? { key, name: observerState.get(key)?.name || node.name, lat: node.lat, lon: node.lon } : null;
+  if (!node) {
+    return null;
+  }
+  const name = savedPositions.namesFixed ? node.name : observerState.get(key)?.name || node.name;
+  return { key, name, lat: node.lat, lon: node.lon };
 }
 
 function nodeForPathHop(hop, terminalObserverKey, savedPositions) {
@@ -4262,63 +4284,58 @@ async function pollFeedHealth() {
   applyFeedHealth(body);
 }
 
-function serializeSession(session, request = null) {
-  // Null while the check is open: the distance grows as reports arrive.
-  const savedPositions = session.savedPositions || null;
-  const allReports = [...session.receipts.values()]
-    .sort((left, right) => left.firstSeenAt - right.firstSeenAt)
-    .map((report) => {
-      const observer = observerState.get(report.observerKey);
-      const distanceEstimate = receiptDistanceEstimate(report, savedPositions);
-      return {
-        observerKey: report.observerKey,
-        // Recomputed at serialize time, like serializeObserver, so a receipt
-        // shows the observer's own confirmed path hash width. report.observerHash
-        // is whatever width was current when the packet arrived, and persisted
-        // sessions can carry a narrower value from before the width was learned.
-        observerHash:
-          hashFromKeyPrefix(report.observerKey, observerHashBytes(report.observerKey))
-          || report.observerHash,
-        observerHashBytes: observerHashBytes(report.observerKey),
-        observerHashBytesConfirmed: observerHashBytesConfirmed(report.observerKey),
-        observerLabel: observer?.name || report.observerLabel,
-        observerName: observer?.name || report.observerName,
-        observerShortKey: shortKey(report.observerKey),
-        // Set below, once the scoring mode is known.
-        extraReach: false,
-        extraReachLabel: null,
-        firstSeenAt: report.firstSeenAt,
-        lastSeenAt: report.lastSeenAt,
-        count: report.count,
-        topic: report.topic,
-        messageHash: report.messageHash,
-        meshcoreScopes: recordedMeshcoreScopes(report.meshcoreScopes),
-        packetType: report.packetType,
-        channelName: report.channelName,
-        rssi: report.rssi,
-        snr: report.snr,
-        duration: report.duration,
-        path: report.path,
-        pathHops: receiptPathHops(report, savedPositions),
-        pathDistance: distanceEstimate.distance,
-        pathDistanceText: distanceEstimate.distanceText,
-        pathDistanceSegments: distanceEstimate.segments,
-        pathCrowFlies: distanceEstimate.crowFlies,
-        pathSpannedHopCount: distanceEstimate.spannedHopCount,
-        pathLocatedHopCount: distanceEstimate.locatedHopCount,
-        viaBridge: Boolean(report.viaBridge),
-        bridgeHopIndex: report.viaBridge ? sanitizeBridgeHopIndex(report.bridgeHopIndex, report.path) : null,
-        pathBridgeLeg: distanceEstimate.bridgeLeg,
-      };
-    });
+// The observer's part of a receipt while the app holds the check. Recomputed at
+// serialize time, like serializeObserver, so a receipt shows the observer's own
+// confirmed path hash width. report.observerHash is whatever width was current when the
+// packet arrived, and persisted sessions can carry a narrower value from before the
+// width was learned.
+function liveReceiptObserver(report) {
+  const observer = observerState.get(report.observerKey);
+  return {
+    observerHash:
+      hashFromKeyPrefix(report.observerKey, observerHashBytes(report.observerKey))
+      || report.observerHash,
+    observerHashBytes: observerHashBytes(report.observerKey),
+    observerHashBytesConfirmed: observerHashBytesConfirmed(report.observerKey),
+    observerLabel: observer?.name || report.observerLabel,
+    observerName: observer?.name || report.observerName,
+  };
+}
 
-  const expected = dedupe((session.expectedObserverKeys || []).map(normalizeKey));
-  // Out-of-area observers are never shown or scored, so their receipts are
-  // dropped here too (read live, so retained results follow the current file).
-  // An explicit allowlist is the user's own choice and is kept verbatim.
-  const reports = session.allowlistEnabled && expected.length > 0
-    ? allReports.filter((report) => expected.includes(normalizeKey(report.observerKey)))
-    : allReports.filter((report) => !observerIsOutOfArea(observerState.get(normalizeKey(report.observerKey))));
+function serializeReceipt(report, savedPositions, observer) {
+  const distanceEstimate = receiptDistanceEstimate(report, savedPositions);
+  return {
+    observerKey: report.observerKey,
+    ...observer,
+    observerShortKey: shortKey(report.observerKey),
+    // Set below, once the scoring mode is known.
+    extraReach: false,
+    extraReachLabel: null,
+    firstSeenAt: report.firstSeenAt,
+    lastSeenAt: report.lastSeenAt,
+    count: report.count,
+    topic: report.topic,
+    messageHash: report.messageHash,
+    meshcoreScopes: recordedMeshcoreScopes(report.meshcoreScopes),
+    packetType: report.packetType,
+    channelName: report.channelName,
+    ...signalReadings(report),
+    duration: airtimeOrNull(report.duration),
+    path: report.path,
+    pathHops: receiptPathHops(report, savedPositions),
+    pathDistance: distanceEstimate.distance,
+    pathDistanceText: distanceEstimate.distanceText,
+    pathDistanceSegments: distanceEstimate.segments,
+    pathCrowFlies: distanceEstimate.crowFlies,
+    pathSpannedHopCount: distanceEstimate.spannedHopCount,
+    pathLocatedHopCount: distanceEstimate.locatedHopCount,
+    viaBridge: Boolean(report.viaBridge),
+    bridgeHopIndex: report.viaBridge ? sanitizeBridgeHopIndex(report.bridgeHopIndex, report.path) : null,
+    pathBridgeLeg: distanceEstimate.bridgeLeg,
+  };
+}
+
+function setDisplayDistances(reports, savedPositions) {
   for (const report of reports) {
     if (report.pathDistance != null && Number.isFinite(Number(report.pathDistance))) {
       report.displayDistance = report.pathDistance;
@@ -4354,6 +4371,51 @@ function serializeSession(session, request = null) {
         + `${unlocated === 1 ? 'has' : 'have'} no known position.`;
     }
   }
+}
+
+function headlineDistance(reports, savedPositions) {
+  // Radio only: a bridged receipt's distance is never the headline figure.
+  const longestPacketDistance = reports
+    .filter((report) => !report.viaBridge)
+    .map((report) => Number(report.pathDistance))
+    .filter((value) => Number.isFinite(value))
+    .reduce((max, value) => Math.max(max, value), 0);
+  const observerSpanDistance = longestPacketDistance > 0
+    ? null
+    : observerSpanDistanceEstimate(reports, savedPositions);
+  const bestDistance = longestPacketDistance > 0
+    ? longestPacketDistance
+    : Number(observerSpanDistance?.distance || 0);
+  return {
+    longestPacketDistance: bestDistance > 0 ? bestDistance : null,
+    longestPacketDistanceText: bestDistance > 0 ? formatDistance(bestDistance) : '',
+    longestPacketDistanceSource: longestPacketDistance > 0
+      ? 'path'
+      : (observerSpanDistance ? 'observer-span' : ''),
+    longestPacketDistancePair: observerSpanDistance
+      ? {
+          fromLabel: observerSpanDistance.fromLabel,
+          toLabel: observerSpanDistance.toLabel,
+        }
+      : null,
+  };
+}
+
+function serializeSession(session, request = null) {
+  // Null while the check is open: the distance grows as reports arrive.
+  const savedPositions = session.savedPositions || null;
+  const allReports = [...session.receipts.values()]
+    .sort((left, right) => left.firstSeenAt - right.firstSeenAt)
+    .map((report) => serializeReceipt(report, savedPositions, liveReceiptObserver(report)));
+
+  const expected = dedupe((session.expectedObserverKeys || []).map(normalizeKey));
+  // Out-of-area observers are never shown or scored, so their receipts are
+  // dropped here too (read live, so retained results follow the current file).
+  // An explicit allowlist is the user's own choice and is kept verbatim.
+  const reports = session.allowlistEnabled && expected.length > 0
+    ? allReports.filter((report) => expected.includes(normalizeKey(report.observerKey)))
+    : allReports.filter((report) => !observerIsOutOfArea(observerState.get(normalizeKey(report.observerKey))));
+  setDisplayDistances(reports, savedPositions);
   // Extra reach: a receipt from an extra-reach observer is shown, and its path
   // still counts toward repeaters and distance, because it is a real radio
   // hearing. It never enters the score: not the heard count, not the
@@ -4450,25 +4512,13 @@ function serializeSession(session, request = null) {
   } else if (healthMeasured && scoringSetTooSmall) {
     healthUnratedReason = 'target-too-small';
   }
-  // Radio only: a bridged receipt's distance is never the headline figure.
-  const longestPacketDistance = reports
-    .filter((report) => !report.viaBridge)
-    .map((report) => Number(report.pathDistance))
-    .filter((value) => Number.isFinite(value))
-    .reduce((max, value) => Math.max(max, value), 0);
-  const observerSpanDistance = longestPacketDistance > 0
-    ? null
-    : observerSpanDistanceEstimate(reports, savedPositions);
-  const bestDistance = longestPacketDistance > 0
-    ? longestPacketDistance
-    : Number(observerSpanDistance?.distance || 0);
 
   return {
     id: session.id,
     code: session.code,
     createdAt: session.createdAt,
     expiresAt: session.expiresAt,
-    resultExpiresAt: sessionRetentionDeadline(session),
+    resultExpiresAt: shareDeadline(session),
     status: session.status,
     instructions: `Send the code ${session.code} as a message in the ${testChannelLabel} channel.`,
     useCount: session.useCount,
@@ -4488,17 +4538,7 @@ function serializeSession(session, request = null) {
     observedCount: seen.length,
     repeaterCount: repeaters.length,
     distanceUnit: DISTANCE_UNIT,
-    longestPacketDistance: bestDistance > 0 ? bestDistance : null,
-    longestPacketDistanceText: bestDistance > 0 ? formatDistance(bestDistance) : '',
-    longestPacketDistanceSource: longestPacketDistance > 0
-      ? 'path'
-      : (observerSpanDistance ? 'observer-span' : ''),
-    longestPacketDistancePair: observerSpanDistance
-      ? {
-          fromLabel: observerSpanDistance.fromLabel,
-          toLabel: observerSpanDistance.toLabel,
-        }
-      : null,
+    ...headlineDistance(reports, savedPositions),
     expectedCount: denominator,
     // Heard beyond the scored area; never part of expectedCount or healthPercent.
     extraReach: {
@@ -4549,6 +4589,155 @@ function serializeSession(session, request = null) {
         seen: seen.includes(key),
       };
     }),
+    receipts: reports,
+  };
+}
+
+// A result page from the store, for a check the app no longer holds. The score, regions,
+// names and positions are the ones copied when it closed; the paths and distances are
+// worked out from them by the same code as any other result.
+function serializeSavedResult({ session: row, observers, receipts, hops, scopes }, request = null) {
+  const list = (text) => JSON.parse(text || 'null') || [];
+  const nodeOf = ({ name, lat, lon }) => ({ name, lat, lon });
+  const details = new Map(observers.map((observer) => [observer.key, observer]));
+  const savedPositions = {
+    hops: Object.fromEntries(hops.map((entry) => [entry.hop, entry.key])),
+    nodes: Object.fromEntries([...observers, ...hops].map((entry) => [entry.key, nodeOf(entry)])),
+    namesFixed: true,
+  };
+  const label = (observer) => observer.name || shortKey(observer.key);
+  // Copies made before the outage was kept have none.
+  const feedOutcome = row.allowlist_enabled ? null : sessionFeedOutcome({
+    matchedAt: row.matched_at, feedOutcome: sanitizeFeedOutcome(JSON.parse(row.feed_outcome || 'null')),
+  });
+  const feedLeftOut = feedOutcome && !feedOutcome.all
+    ? observers.filter((observer) => observer.extra_reach_label == null && feedOutcome.leftOut.includes(observer.key))
+    : [];
+  // The page's list leaves out observers beyond the area, and so do these.
+  const reports = receipts.filter((receipt) => details.has(receipt.key)).map((receipt) => {
+    const observer = details.get(receipt.key);
+    const report = {
+      observerKey: receipt.key,
+      firstSeenAt: receipt.first_heard_at,
+      lastSeenAt: receipt.last_heard_at,
+      count: receipt.heard_count,
+      topic: receipt.topic,
+      messageHash: normalizeMessageHash(receipt.message_hash),
+      meshcoreScopes: list(receipt.meshcore_scopes),
+      packetType: receipt.packet_type,
+      channelName: receipt.channel_name,
+      rssi: receipt.rssi,
+      snr: receipt.snr,
+      duration: receipt.duration,
+      path: list(receipt.path),
+      viaBridge: Boolean(receipt.via_bridge),
+      bridgeHopIndex: receipt.bridge_hop_index,
+    };
+    return {
+      ...serializeReceipt(report, savedPositions, {
+        observerHash: hashFromKeyPrefix(receipt.key, observer.hash_bytes) || receipt.observer_hash,
+        observerHashBytes: observer.hash_bytes,
+        observerHashBytesConfirmed: Boolean(observer.hash_bytes_confirmed),
+        observerLabel: observer.name || receipt.observer_name,
+        observerName: observer.name || receipt.observer_name,
+      }),
+      extraReach: observer.extra_reach_label != null,
+      extraReachLabel: observer.extra_reach_label,
+      ...(feedLeftOut.includes(observer) ? { feedDown: true } : {}),
+    };
+  });
+  setDisplayDistances(reports, savedPositions);
+  const heard = new Set(reports.map((report) => report.observerKey));
+  const extra = observers.filter((observer) => observer.extra_reach_label != null);
+  const measured = Boolean(row.score_measured);
+  const rated = Boolean(row.score_rated);
+  const session = { id: row.session_id, code: row.code, createdAt: row.created_at, matchedAt: row.matched_at };
+  const intendedScope = intendedScopeForChannel(row.channel_name);
+  return {
+    ...session,
+    expiresAt: row.expires_at,
+    resultExpiresAt: shareDeadline(session),
+    status: 'expired',
+    instructions: `Send the code ${row.code} as a message in the ${testChannelLabel} channel.`,
+    useCount: row.use_count,
+    maxUses: row.max_uses,
+    usesRemaining: Math.max(0, row.max_uses - row.use_count),
+    allowlistEnabled: Boolean(row.allowlist_enabled),
+    messageHash: normalizeMessageHash(row.message_hash),
+    sender: row.sender,
+    messageBody: row.message_body,
+    channelHash: row.channel_hash,
+    channelName: row.channel_name,
+    intendedScope,
+    scopeCheck: compareIntendedScope(intendedScope, reports),
+    observedCount: row.heard_count,
+    repeaterCount: row.repeater_count,
+    distanceUnit: DISTANCE_UNIT,
+    ...headlineDistance(reports, savedPositions),
+    expectedCount: row.expected_count,
+    extraReach: {
+      count: extra.length,
+      observers: extra.map((observer) => ({
+        key: observer.key, label: label(observer), area: observer.extra_reach_label,
+      })),
+    },
+    ...(feedOutcome?.down.length || feedOutcome?.all
+      ? {
+          feedOutage: {
+            down: feedOutcome.down.map(feedHealth.feedLabel),
+            all: feedOutcome.all,
+            absent: feedOutcome.absent,
+            observers: feedLeftOut.map((observer) => ({
+              key: observer.key, label: label(observer), heard: heard.has(observer.key),
+            })),
+          },
+        }
+      : {}),
+    regionCoverage: JSON.parse(row.region_coverage || 'null'),
+    scopeScores: Object.fromEntries(scopes.map((scope) => [scope.scope, {
+      observedCount: scope.heard_count,
+      expectedCount: scope.expected_count,
+      healthPercent: scope.score_percent,
+      healthMeasured: Boolean(scope.measured),
+      healthRated: Boolean(scope.rated),
+      healthUnratedReason: scope.unrated_reason,
+      healthLabel: scope.label,
+      regionCoverage: JSON.parse(scope.coverage || 'null'),
+    }])),
+    healthPercent: row.score_percent,
+    healthMeasured: measured,
+    healthRated: rated,
+    healthUnratedReason: row.unrated_reason,
+    minScoringSet: OBSERVER_MIN_SCORING_SET,
+    healthLabel: healthLabel(row.score_percent, measured, rated),
+    expectedObserverSource: row.expected_source,
+    sharePath: sharePathForSession(session),
+    shareUrl: shareUrlForSession(session, request),
+    expectedObservers: observers.filter((observer) => observer.scored).map((observer) => ({
+      key: observer.key,
+      hash: hashFromKeyPrefix(observer.key, observer.hash_bytes),
+      hashBytes: observer.hash_bytes,
+      hashBytesConfirmed: Boolean(observer.hash_bytes_confirmed),
+      label: label(observer),
+      seen: heard.has(observer.key),
+    })),
+    // What the page lists and maps, in place of today's observers.
+    savedObservers: observers.map((observer) => ({
+      key: observer.key,
+      hash: hashFromKeyPrefix(observer.key, observer.hash_bytes),
+      hashBytes: observer.hash_bytes,
+      hashBytesConfirmed: Boolean(observer.hash_bytes_confirmed),
+      label: label(observer),
+      name: observer.name || null,
+      lat: observer.lat,
+      lon: observer.lon,
+      hasLocation: observer.lat != null && observer.lon != null,
+      place: observer.place,
+      placePath: placePathFor(observer.place),
+      extraReach: observer.extra_reach_label != null,
+      extraReachLabel: observer.extra_reach_label,
+      shortKey: shortKey(observer.key),
+    })),
     receipts: reports,
   };
 }
@@ -4619,7 +4808,7 @@ function snapshotPayload() {
       unknownUplinkCodes: UPLINK_CODES_LOADED ? unknownUplinkCodeCounts() : {},
     },
     results: {
-      retentionSeconds: Math.round(RESULT_RETENTION_MS / 1000),
+      retentionSeconds: Math.round((savedResults.enabled ? SAVED_RESULTS_MS : RESULT_RETENTION_MS) / 1000),
     },
     meshcoreScopes: { enabled: meshcoreScopes.enabled, count: meshcoreScopes.regions.length },
     scopeEvidence: scopeEvidence.summary({ isExcludedKey: scopeEvidenceExcludedKey }),
@@ -5516,6 +5705,19 @@ function nameList(value) {
     .slice(0, PUBLIC_RESEED_LIST_MAX);
 }
 
+// Before 1.8.0 a reading the observer did not send was saved as 0. No real airtime or
+// RSSI is 0. An SNR of 0 is real, unless the RSSI is missing too.
+function airtimeOrNull(value) {
+  const airtime = Number(value);
+  return Number.isFinite(airtime) && airtime > 0 ? airtime : null;
+}
+
+function signalReadings(receipt) {
+  const rssi = numberOrNull(receipt?.rssi) || null;
+  const snr = numberOrNull(receipt?.snr);
+  return { rssi, snr: rssi === null && snr === 0 ? null : snr };
+}
+
 function numberOrNull(value) {
   const number = Number(value);
   return value !== null && value !== undefined && Number.isFinite(number) ? number : null;
@@ -5738,13 +5940,23 @@ app.post(
   },
 );
 
-app.get('/api/sessions/:sessionId', (request, response) => {
+app.get('/api/sessions/:sessionId', async (request, response) => {
   const session = sessions.get(request.params.sessionId);
-  if (!session) {
+  if (session) {
+    response.json(serializeSession(session, request));
+    return;
+  }
+  const saved = await savedResults.get(request.params.sessionId);
+  if (saved.unavailable) {
+    response.status(503).json({ error: 'result_unavailable' });
+    return;
+  }
+  const result = saved.record ? serializeSavedResult(saved.record, request) : null;
+  if (!result || Date.now() >= result.resultExpiresAt) {
     response.status(404).json({ error: 'session_not_found' });
     return;
   }
-  response.json(serializeSession(session, request));
+  response.json(result);
 });
 
 // Read-only access to stored sessions. Disabled unless SESSIONS_TOKEN is set.

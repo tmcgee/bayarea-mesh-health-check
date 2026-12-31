@@ -7,6 +7,25 @@ patch fixes. Releases before 1.0.0 were `1.3.8+bayarea.1` to `1.3.8+bayarea.22`:
 upstream `v1.3.8` plus a Bay Area build counter. Sections named `vX.Y.Z` alone are
 upstream's own releases.
 
+## v1.8.0+upstream.1.3.8
+
+- Share links can work for a year instead of 7 days. When the app no longer holds
+  a check, it reads the finished result from the D1 copy through a small read-only
+  service, and shows the same page. Names, positions, the map and the list are
+  as saved with the check, without observers that were not in it.
+- Off until `RESULTS_STORE_URL` and `RESULTS_STORE_TOKEN` are set; until then
+  links last 7 days, as before. `SAVED_RESULTS_DAYS` changes the year.
+- Only checks that were heard, and that were copied with their names and
+  positions, are kept longer. Links to codes nobody heard still last 7 days.
+- A check sent while a feed was down keeps its note and its unscored observers on
+  those pages too.
+- If the service does not answer, the page says "This result can't be loaded
+  right now. Trying again." and does so, rather than calling the result gone.
+- An airtime the observer did not send stays "n/a", and a missing RSSI or SNR
+  is left out. They were saved as 0, so they read "0 ms", "RSSI 0" and "SNR 0"
+  after a restart, and would have on every older result. The Signal and Latency
+  bars on a receipt are empty when there is no reading. They were drawn part full.
+
 ## v1.7.0+upstream.1.3.8
 
 - Checks are saved in the background. The results file holds a week of checks

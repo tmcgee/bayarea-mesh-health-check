@@ -84,7 +84,10 @@ The backend keeps packet handling scoped to the configured test channel.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `SESSION_TTL_SECONDS` | `600` | Active code lifetime. |
-| `RESULT_RETENTION_SECONDS` | `604800` | How long retained share results stay available. |
+| `RESULT_RETENTION_SECONDS` | `604800` | How long the app itself keeps results. Share links stop working then, unless the results service below is set. |
+| `RESULTS_STORE_URL` | blank | Address of the read-only results service, a small Cloudflare Worker over the D1 copy of finished checks. With this and the token set, a share link the app no longer holds is read from there. Blank keeps links to `RESULT_RETENTION_SECONDS`. |
+| `RESULTS_STORE_TOKEN` | blank | Secret sent to the results service in an `x-results-token` header. Must match the Worker's `RESULTS_TOKEN`. Use a long random value (`openssl rand -hex 32`). |
+| `SAVED_RESULTS_DAYS` | `365` | How long share links work, from when the code was created, when the results service is set. Checks nobody heard are not in it and keep `RESULT_RETENTION_SECONDS`. |
 | `MAX_USES_PER_CODE` | `3` | Maximum sends per generated code. Copies of one send (same sender timestamp, sender and text) count once. |
 | `SESSION_HASH_ALIAS_WINDOW_SECONDS` | `180` | Fallback only: a copy without a matching sender timestamp still counts as the same send if its sender and text match within this window. |
 | `BRIDGE_SENDER_MARKERS` | `↔` | Comma-separated prefixes a bridge adds to the sender name. Stripped (repeatedly) before senders are compared and from the sender shown. |

@@ -24,7 +24,7 @@ function shareBootstrap(cartoBasemapKey = 'test-carto-key', { explainerVideoUrl 
       eyebrow: 'MeshCore Observer Coverage',
       headline: 'Check your mesh reach.',
       description: 'Generate a test code, send it to the configured channel, and watch observer coverage build in real time.',
-      version: '1.7.0+upstream.1.3.8',
+      version: '1.8.0+upstream.1.3.8',
       repoUrl: 'https://github.com/tmcgee/bayarea-mesh-health-check',
       changesUrl: 'https://github.com/tmcgee/bayarea-mesh-health-check/blob/main/CHANGES.md',
       explainerVideoUrl,
@@ -201,6 +201,28 @@ test('share page renders a heard session inside the collapsed section', async ({
   await expect(page.getByText('Smoke Observer 01')).toBeVisible();
 });
 
+test('a receipt with no signal reading or airtime has empty bars', async ({ page }) => {
+  const session = heardSession();
+  const [receipt] = session.receipts;
+  const [observerA, observerB] = session.expectedObservers;
+  session.receipts = [
+    { ...receipt, rssi: null, snr: null, duration: null },
+    { ...receipt, observerKey: observerB.key, observerLabel: observerB.label, rssi: -90, snr: 0, duration: 1500 },
+  ];
+  session.observedCount = 2;
+  await mockShareRoutes(page, { session });
+  await page.goto('/share/share-session');
+  await page.locator('#additional-info-toggle').click();
+
+  const meters = (label) => page.locator('.receipt-card', { hasText: label }).locator('.receipt-meter')
+    .evaluateAll((rows) => rows.map((row) => [
+      row.querySelector('strong').textContent,
+      row.querySelector('.meter-track span').getBoundingClientRect().width > 0,
+    ]));
+  await expect.poll(() => meters(observerA.label)).toEqual([['--', false], ['n/a', false]]);
+  expect(await meters(observerB.label)).toEqual([['45%', true], ['1500 ms', true]]);
+});
+
 test('share page never shows the read/write session controls dashboard visitors get', async ({ page }) => {
   await mockShareRoutes(page, { session: waitingSession() });
   await page.goto('/share/share-session');
@@ -344,6 +366,77 @@ test('share page drops the result line and says so when the shared result is gon
 // The app's Status describes the code, which lives minutes; a shared link
 // lasts a week, so it would nearly always read EXPIRED. The share page shows
 // when the result was sent instead.
+test('share page keeps trying when an older result cannot be read just now', async ({ page }) => {
+  let down = true;
+  await mockShareRoutes(page, { session: waitingSession() });
+  await page.unroute('**/api/sessions/share-session');
+  await page.route('**/api/sessions/share-session', (route) => route.fulfill({
+    status: down ? 503 : 200,
+    contentType: 'application/json',
+    body: JSON.stringify(down ? { error: 'result_unavailable' } : waitingSession()),
+  }));
+  await page.goto('/share/share-session');
+  await expect(page.locator('#session-instructions')).toHaveText("This result can't be loaded right now. Trying again.", { timeout: 10000 });
+  await expect(page.locator('#mqtt-pill')).not.toHaveText('Shared link expired');
+  down = false;
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.locator('#share-result-line')).toBeVisible({ timeout: 10000 });
+  await expect(page.locator('#session-instructions')).toBeHidden();
+});
+
+test('share page lists and maps an older result by its saved observers, not today\'s', async ({ page }) => {
+  const [moved, gone, newcomer] = ['A', 'B', 'C'].map((letter) => letter.repeat(64));
+  const observer = (key, label, lat) => ({
+    key, label, name: label, hash: key.slice(0, 2), hashBytes: 1, lat, lon: -122, hasLocation: true, placePath: [],
+  });
+  const bootstrap = shareBootstrap();
+  bootstrap.observerDirectory = [observer(moved, 'Moved Now', 40), observer(newcomer, 'Newcomer', 38)];
+  const saved = [observer(moved, 'Moved Then', 38), observer(gone, 'Gone Since', 38.2)];
+  await mockShareRoutes(page, {
+    session: {
+      ...waitingSession(),
+      status: 'expired',
+      savedObservers: saved,
+      expectedObservers: saved.map(({ key, label, hash }) => ({ key, label, hash, seen: false })),
+    },
+  });
+  await page.unroute('**/api/bootstrap');
+  await page.route('**/api/bootstrap', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(bootstrap) }));
+  await page.routeWebSocket(/.*/, () => {});
+  await page.goto('/share/share-session');
+  await expect(page.locator('#share-result-line')).toBeVisible();
+  await expect(page.locator('.receipt-card')).toHaveCount(2);
+  const text = await page.locator('body').evaluate((el) => el.textContent);
+  expect(text).toContain('Moved Then');
+  expect(text).toContain('Gone Since');
+  expect(text).not.toContain('Moved Now');
+  expect(text).not.toContain('Newcomer');
+  await expect(page.locator('#coverage-map .leaflet-marker-icon')).toHaveCount(2);
+});
+
+test('share page says which saved observers were left out while their feed was down', async ({ page }) => {
+  const [scored, left] = ['A', 'B'].map((letter) => letter.repeat(64));
+  const observer = (key, label, lat) => ({
+    key, label, name: label, hash: key.slice(0, 2), hashBytes: 1, lat, lon: -122, hasLocation: true, placePath: [],
+  });
+  const now = Date.now();
+  await mockShareRoutes(page, {
+    session: {
+      ...waitingSession(),
+      status: 'expired', matchedAt: now - 60000, observedCount: 1, expectedCount: 1,
+      healthPercent: 100, healthMeasured: true, healthRated: true, healthLabel: 'VERY HEALTHY',
+      savedObservers: [observer(scored, 'Scored Then', 38), observer(left, 'Left Out Then', 38.2)],
+      expectedObservers: [{ key: scored, label: 'Scored Then', hash: 'AA', seen: true }],
+      receipts: [{ observerKey: scored, observerLabel: 'Scored Then', observerHash: 'AA', firstSeenAt: now - 60000, lastSeenAt: now - 60000, count: 1, path: [] }],
+      feedOutage: { down: ['SacMesh'], all: false, absent: false, observers: [{ key: left, label: 'Left Out Then', heard: false }] },
+    },
+  });
+  await page.goto('/share/share-session');
+  await expect(page.locator('#feed-outage-note')).toHaveText("The SacMesh feed was down when this was sent, so 1 observer isn't scored.");
+  const card = page.locator('.receipt-card', { hasText: 'Left Out Then' });
+  await expect(card.locator('.receipt-state')).toHaveText('Not scored: its feed was down');
+});
+
 test('share page shows when the result was sent, not the code status', async ({ page }) => {
   const sent = heardSession();
   sent.status = 'expired';
