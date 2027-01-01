@@ -7,6 +7,15 @@ patch fixes. Releases before 1.0.0 were `1.3.8+bayarea.1` to `1.3.8+bayarea.22`:
 upstream `v1.3.8` plus a Bay Area build counter. Sections named `vX.Y.Z` alone are
 upstream's own releases.
 
+## v1.8.1+upstream.1.3.8
+
+- Open pages get at most one live update a second. Each packet copy of a check
+  used to send a full update to every open page, and each page then asked for its
+  checks again. With the merged SacMesh and GoMesh feed a busy check has well over
+  a hundred copies, which could leave pages waiting 20 seconds or more. The
+  first change is still sent at once and the last one always arrives. Scores and
+  what is saved are unchanged. No settings changed.
+
 ## v1.8.0+upstream.1.3.8
 
 - Share links can work for a year instead of 7 days. When the app no longer holds

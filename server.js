@@ -491,6 +491,7 @@ const REGION_PARENT_PROPERTY = envValue('REGION_PARENT_PROPERTY', 'parentRegion'
 const RESULTS_FILE = envValue('RESULTS_FILE', path.join('data', 'session-results.json'));
 const RESULTS_FILE_PATH = resolveAppPath(RESULTS_FILE);
 const RESULTS_WRITE_DELAY_MS = 250;
+const SNAPSHOT_MIN_INTERVAL_MS = 1000;
 const FILE_WRITE_RETRY_MS = 10 * 1000;
 const APP_TITLE = envValue('APP_TITLE', 'Mesh Health Check');
 const APP_EYEBROW = envValue('APP_EYEBROW', 'MeshCore Observer Coverage');
@@ -6125,14 +6126,31 @@ let mqttClient = null;
 let mqttConnected = false;
 let mqttEverConnected = false;
 let lastSnapshotSentAt = 0;
+let snapshotTimer = null;
 let pruneInterval = null;
 
+// Open pages get at most one snapshot a second. A busy check is heard as well over
+// a hundred packet copies within seconds, and every snapshot makes each open page
+// ask for its checks again, so one per copy could keep the server busy for half a
+// minute. A forced update inside that second is sent when it ends, so the last
+// change always arrives.
 function broadcastSnapshot(force = false) {
-  const now = Date.now();
-  if (!force && now - lastSnapshotSentAt < 1000) {
+  const waited = Date.now() - lastSnapshotSentAt;
+  // Negative after the clock is set back: send, rather than wait to catch up.
+  if (waited >= 0 && waited < SNAPSHOT_MIN_INTERVAL_MS) {
+    if (force && !snapshotTimer) {
+      snapshotTimer = setTimeout(sendSnapshot, SNAPSHOT_MIN_INTERVAL_MS - waited);
+      snapshotTimer.unref?.();
+    }
     return;
   }
-  lastSnapshotSentAt = now;
+  sendSnapshot();
+}
+
+function sendSnapshot() {
+  clearTimeout(snapshotTimer);
+  snapshotTimer = null;
+  lastSnapshotSentAt = Date.now();
   const payload = JSON.stringify({
     type: 'snapshot',
     data: snapshotPayload(),
@@ -6347,6 +6365,8 @@ export function resetTestState() {
     scopeEvidenceWriteTimer = null;
   }
   scopeEvidence.restore(null);
+  clearTimeout(snapshotTimer);
+  snapshotTimer = null;
   lastSnapshotSentAt = 0;
   lastAnyObserverPacketAt = 0;
   liveListRefillStartedAt = 0;
